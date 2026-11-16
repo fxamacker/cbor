@@ -5908,7 +5908,7 @@ func testOmitZeroWithMultipleMarshalers(t *testing.T) {
 		want      []byte
 		wantError bool
 	}{
-		// Outermost marshaler is enabled, inner marshalers are disabled, and underlying type is unsupported.
+		// Binary marshaler is enabled, text and JSON marshalers are disabled, and underlying type is unsupported.
 		{
 			name: "non-zero unsupported type implementing binary and text marshalers with BinaryMarshalerByteString and TextMarshalerNone",
 			opts: EncOptions{},
@@ -5956,7 +5956,7 @@ func testOmitZeroWithMultipleMarshalers(t *testing.T) {
 			want: mustHexDecode("a0"), // {}
 		},
 
-		// Outermost marshaler is disabled, an inner marshalers are enabled, and underlying type is unsupported.
+		// Binary marshaler is disabled, text or JSON marshaler is enabled, and underlying type is unsupported.
 		{
 			name: "non-zero unsupported type implementing all marshalers with BinaryMarshalerNone and TextMarshalerTextString",
 			opts: EncOptions{BinaryMarshaler: BinaryMarshalerNone, TextMarshaler: TextMarshalerTextString},
@@ -6066,6 +6066,151 @@ func testOmitZeroWithMultipleMarshalers(t *testing.T) {
 			em := mustEncMode(t, tc.opts)
 			got, err := em.Marshal(tc.in)
 			checkMarshalCase[*UnsupportedTypeError](t, "em.Marshal", got, err, tc.want, tc.wantError, "")
+		})
+	}
+}
+
+type allMarshaler struct {
+	unmarshaledBy string
+}
+
+func (allMarshaler) MarshalBinary() ([]byte, error) {
+	return []byte("b"), nil
+}
+
+func (m *allMarshaler) UnmarshalBinary([]byte) error {
+	m.unmarshaledBy = "UnmarshalBinary"
+	return nil
+}
+
+func (allMarshaler) MarshalText() ([]byte, error) {
+	return []byte("t"), nil
+}
+
+func (m *allMarshaler) UnmarshalText([]byte) error {
+	m.unmarshaledBy = "UnmarshalText"
+	return nil
+}
+
+func (allMarshaler) MarshalJSON() ([]byte, error) {
+	return []byte(`"j"`), nil
+}
+
+func (m *allMarshaler) UnmarshalJSON([]byte) error {
+	m.unmarshaledBy = "UnmarshalJSON"
+	return nil
+}
+
+type cborPrecedenceMarshaler struct {
+	allMarshaler
+}
+
+func (cborPrecedenceMarshaler) MarshalCBOR() ([]byte, error) {
+	return []byte{0x61, 'c'}, nil // "c"
+}
+
+func (m *cborPrecedenceMarshaler) UnmarshalCBOR([]byte) error {
+	m.unmarshaledBy = "UnmarshalCBOR"
+	return nil
+}
+
+// TestMarshalerPrecedence tests that the encoder and the decoder use the same
+// interface for a type implementing more than one of the marshaler and
+// unmarshaler interfaces.
+func TestMarshalerPrecedence(t *testing.T) {
+	testMarshalWithFP(t, testMarshalerPrecedence)
+}
+
+func testMarshalerPrecedence(t *testing.T) {
+	jsonToCBOR := transcodeFunc(func(w io.Writer, _ io.Reader) error {
+		_, err := w.Write([]byte{0x61, 'j'}) // "j"
+		return err
+	})
+	cborToJSON := transcodeFunc(func(w io.Writer, _ io.Reader) error {
+		_, err := w.Write([]byte(`"j"`))
+		return err
+	})
+
+	for _, tc := range []struct {
+		name     string
+		encOpts  EncOptions
+		decOpts  DecOptions
+		value    any
+		wantData []byte
+		want     any
+	}{
+		{
+			name: "CBOR before JSON",
+			encOpts: EncOptions{
+				BinaryMarshaler:         BinaryMarshalerByteString,
+				TextMarshaler:           TextMarshalerTextString,
+				JSONMarshalerTranscoder: jsonToCBOR,
+			},
+			decOpts: DecOptions{
+				BinaryUnmarshaler:         BinaryUnmarshalerByteString,
+				TextUnmarshaler:           TextUnmarshalerTextString,
+				JSONUnmarshalerTranscoder: cborToJSON,
+			},
+			value:    cborPrecedenceMarshaler{},
+			wantData: mustHexDecode("6163"), // "c"
+			want:     cborPrecedenceMarshaler{allMarshaler{unmarshaledBy: "UnmarshalCBOR"}},
+		},
+		{
+			name: "JSON before binary",
+			encOpts: EncOptions{
+				BinaryMarshaler:         BinaryMarshalerByteString,
+				TextMarshaler:           TextMarshalerNone,
+				JSONMarshalerTranscoder: jsonToCBOR,
+			},
+			decOpts: DecOptions{
+				BinaryUnmarshaler:         BinaryUnmarshalerByteString,
+				TextUnmarshaler:           TextUnmarshalerNone,
+				JSONUnmarshalerTranscoder: cborToJSON,
+			},
+			value:    allMarshaler{},
+			wantData: mustHexDecode("616a"), // "j"
+			want:     allMarshaler{unmarshaledBy: "UnmarshalJSON"},
+		},
+		{
+			name: "JSON before text",
+			encOpts: EncOptions{
+				BinaryMarshaler:         BinaryMarshalerNone,
+				TextMarshaler:           TextMarshalerTextString,
+				JSONMarshalerTranscoder: jsonToCBOR,
+			},
+			decOpts: DecOptions{
+				BinaryUnmarshaler:         BinaryUnmarshalerNone,
+				TextUnmarshaler:           TextUnmarshalerTextString,
+				JSONUnmarshalerTranscoder: cborToJSON,
+			},
+			value:    allMarshaler{},
+			wantData: mustHexDecode("616a"), // "j"
+			want:     allMarshaler{unmarshaledBy: "UnmarshalJSON"},
+		},
+		{
+			name: "binary before text",
+			encOpts: EncOptions{
+				BinaryMarshaler: BinaryMarshalerByteString,
+				TextMarshaler:   TextMarshalerTextString,
+			},
+			decOpts: DecOptions{
+				BinaryUnmarshaler: BinaryUnmarshalerByteString,
+				TextUnmarshaler:   TextUnmarshalerTextString,
+			},
+			value:    allMarshaler{},
+			wantData: mustHexDecode("4162"), // h'62'
+			want:     allMarshaler{unmarshaledBy: "UnmarshalBinary"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dm := mustDecMode(t, tc.decOpts)
+			rv := reflect.New(reflect.TypeOf(tc.want))
+			err := unmarshalWithDM(t, dm, tc.wantData, rv.Interface())
+			checkUnmarshal(t, "dm.Unmarshal", rv.Elem().Interface(), err, tc.want)
+
+			em := mustEncMode(t, tc.encOpts)
+			data, err := em.Marshal(tc.value)
+			checkMarshal(t, "em.Marshal", data, err, tc.wantData)
 		})
 	}
 }
