@@ -1582,19 +1582,7 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 			return d.parseToTag(v)
 
 		case specialTypeTime:
-			if d.nextCBORNil() {
-				// Decoding CBOR null and undefined to time.Time is no-op.
-				d.skip()
-				return nil
-			}
-			tm, ok, err := d.parseToTime()
-			if err != nil {
-				return err
-			}
-			if ok {
-				*v.Addr().Interface().(*time.Time) = tm
-			}
-			return nil
+			return d.parseToTime(v)
 
 		case specialTypeUnmarshalerIface:
 			if tagItem := d.dm.getRegisteredTagItem(tInfo.nonPtrType); tagItem != nil {
@@ -1855,9 +1843,25 @@ func (d *decoder) parseToTag(v reflect.Value) error {
 	return nil
 }
 
-// parseToTime decodes the current data item as a time.Time. The bool return value is false if and
+func (d *decoder) parseToTime(v reflect.Value) error {
+	if d.nextCBORNil() {
+		// Decoding CBOR null and undefined to time.Time is no-op.
+		d.skip()
+		return nil
+	}
+	tm, ok, err := d.parseTime()
+	if err != nil {
+		return err
+	}
+	if ok {
+		*v.Addr().Interface().(*time.Time) = tm
+	}
+	return nil
+}
+
+// parseTime decodes the current data item as a time.Time. The bool return value is false if and
 // only if the destination value should remain unmodified.
-func (d *decoder) parseToTime() (time.Time, bool, error) {
+func (d *decoder) parseTime() (time.Time, bool, error) {
 	// Verify that tag number or absence of tag number is acceptable to specified timeTag.
 	if t := d.nextCBORType(); t == cborTypeTag {
 		if d.dm.timeTag == DecTagIgnored {
@@ -2238,7 +2242,7 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 		switch tagNum {
 		case tagNumRFC3339Time, tagNumEpochTime:
 			d.off = tagOff
-			tm, _, err := d.parseToTime()
+			tm, _, err := d.parseTime()
 			if err != nil {
 				return nil, err
 			}
