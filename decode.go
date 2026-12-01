@@ -1485,15 +1485,10 @@ func (d *decoder) value(v any) error {
 // parseToValue decodes CBOR data to value.  It assumes data is well-formed,
 // and does not perform bounds checking.
 func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolint:gocyclo
-	// Strip self-described CBOR tag number before checking for CBOR null/undefined,
-	// so that 55799(null) decodes the same as null.
-	for d.nextCBORType() == cborTypeTag {
-		off := d.off
-		_, _, tagNum := d.readHead()
-		if tagNum != tagNumSelfDescribedCBOR {
-			d.off = off
-			break
-		}
+	if d.nextCBORType() == cborTypeTag {
+		// Strip self-described CBOR tag number before checking for CBOR null/undefined,
+		// so that 55799(null) decodes the same as null.
+		d.skipSelfDescribedTags()
 	}
 
 	// Decode CBOR null or undefined values into a pointer or interface by setting it to nil.
@@ -2107,16 +2102,9 @@ func (d *decoder) parseToJSONUnmarshaler(v reflect.Value) error {
 // parse parses CBOR data and returns value in default Go type.
 // It assumes data is well-formed, and does not perform bounds checking.
 func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyclo
-	// Strip self-described CBOR tag number.
-	if skipSelfDescribedTag {
-		for d.nextCBORType() == cborTypeTag {
-			off := d.off
-			_, _, tagNum := d.readHead()
-			if tagNum != tagNumSelfDescribedCBOR {
-				d.off = off
-				break
-			}
-		}
+	if skipSelfDescribedTag && d.nextCBORType() == cborTypeTag {
+		// Strip self-described CBOR tag number.
+		d.skipSelfDescribedTags()
 	}
 
 	// Check validity of supported built-in tags.
@@ -3262,6 +3250,36 @@ func (d *decoder) nextCBORType() cborType {
 
 func (d *decoder) nextCBORNil() bool {
 	return d.data[d.off] == 0xf6 || d.data[d.off] == 0xf7
+}
+
+const (
+	selfDescribedTagNumUint16 = "\xd9\xd9\xf7"
+	selfDescribedTagNumUint32 = "\xda\x00\x00\xd9\xf7"
+	selfDescribedTagNumUint64 = "\xdb\x00\x00\x00\x00\x00\x00\xd9\xf7"
+)
+
+func (d *decoder) skipSelfDescribedTags() {
+	// NOTE: this function is written to be inlinable.
+	for {
+		switch d.data[d.off] {
+		case selfDescribedTagNumUint16[0]:
+			if selfDescribedTagNumUint16 == string(d.data[d.off:d.off+len(selfDescribedTagNumUint16)]) {
+				d.off += len(selfDescribedTagNumUint16)
+				continue
+			}
+		case selfDescribedTagNumUint32[0]:
+			if selfDescribedTagNumUint32 == string(d.data[d.off:d.off+len(selfDescribedTagNumUint32)]) {
+				d.off += len(selfDescribedTagNumUint32)
+				continue
+			}
+		case selfDescribedTagNumUint64[0]:
+			if selfDescribedTagNumUint64 == string(d.data[d.off:d.off+len(selfDescribedTagNumUint64)]) {
+				d.off += len(selfDescribedTagNumUint64)
+				continue
+			}
+		}
+		break
+	}
 }
 
 type jsonUnmarshaler interface{ UnmarshalJSON([]byte) error }
