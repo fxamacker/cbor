@@ -1512,34 +1512,15 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 
 	// Find the value to decode into by following pointers and non-empty interfaces.
 	// At this point, CBOR value is not nil/undefined if v is a pointer or interface.
-	for v.Kind() == reflect.Pointer || tInfo.spclType == specialTypeIface {
-		if v.Kind() == reflect.Pointer {
-			// Create new value for the pointer v to point to.
-			if v.IsNil() {
-				if !v.CanSet() {
-					d.skip()
-					return errors.New("cbor: cannot set new value for " + v.Type().String())
-				}
-				v.Set(reflect.New(v.Type().Elem()))
-			}
-			v = v.Elem()
-		} else if !v.IsNil() {
-			// Decode into the value in the interface only if the value is a non-nil pointer.
-			// Any other value in the interface is unaddressable and can't be decoded into.
-			e := v.Elem()
-			if e.Kind() != reflect.Pointer || e.IsNil() {
-				cType := d.nextCBORType()
-				d.skip()
-				return &UnmarshalTypeError{
-					CBORType: cType.String(),
-					GoType:   tInfo.nonPtrType.String(),
-				}
-			}
-
-			// Use value type
-			v = e
-			tInfo = getTypeInfo(v.Type())
-		} else {
+	if v.Kind() == reflect.Pointer || tInfo.spclType == specialTypeIface {
+		var resolved bool
+		var err error
+		v, tInfo, resolved, err = resolveDestination(v, tInfo, d.nextCBORType())
+		if err != nil {
+			d.skip()
+			return err
+		}
+		if !resolved {
 			// Create and use registered type if CBOR data is registered tag
 			if d.dm.tags != nil && d.nextCBORType() == cborTypeTag {
 
@@ -1556,15 +1537,10 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 					if registeredType.Implements(tInfo.nonPtrType) ||
 						reflect.PointerTo(registeredType).Implements(tInfo.nonPtrType) {
 						v.Set(reflect.New(registeredType))
-						v = v.Elem()
+						v = v.Elem().Elem()
 						tInfo = getTypeInfo(registeredType)
 					}
 				}
-			}
-
-			if v.Kind() == reflect.Interface {
-				// No registered type was created, so v remains a nil interface.
-				break
 			}
 		}
 	}
@@ -3284,6 +3260,45 @@ func (d *decoder) skipSelfDescribedTags() {
 		}
 		break
 	}
+}
+
+// resolveDestination finds the value to decode into by following pointers and non-empty interfaces.
+func resolveDestination(
+	v reflect.Value,
+	tInfo *typeInfo,
+	nextCBORType cborType,
+) (_ reflect.Value, _ *typeInfo, resolved bool, _ error) {
+	for v.Kind() == reflect.Pointer || tInfo.spclType == specialTypeIface {
+		if v.Kind() == reflect.Pointer {
+			// Create new value for the pointer v to point to.
+			if v.IsNil() {
+				if !v.CanSet() {
+					return reflect.Value{}, nil, false, errors.New("cbor: cannot set new value for " + v.Type().String())
+				}
+				v.Set(reflect.New(v.Type().Elem()))
+			}
+			v = v.Elem()
+		} else if !v.IsNil() {
+			// Decode into the value in the interface only if the value is a non-nil pointer.
+			// Any other value in the interface is unaddressable and can't be decoded into.
+			e := v.Elem()
+			if e.Kind() != reflect.Pointer || e.IsNil() {
+				return reflect.Value{}, nil, false, &UnmarshalTypeError{
+					CBORType: nextCBORType.String(),
+					GoType:   tInfo.nonPtrType.String(),
+				}
+			}
+
+			// Use value type
+			v = e
+			tInfo = getTypeInfo(v.Type())
+		} else {
+			// v is a nil non-empty interface and can't be resolved by itself.
+			return v, tInfo, false, nil
+		}
+	}
+
+	return v, tInfo, true, nil
 }
 
 type jsonUnmarshaler interface{ UnmarshalJSON([]byte) error }
