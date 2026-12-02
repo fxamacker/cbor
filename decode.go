@@ -954,8 +954,7 @@ func (opts DecOptions) validForTags(tags TagSet) error { //nolint:gocritic // ig
 	if tags == nil {
 		return errors.New("cbor: cannot create DecMode with nil value as TagSet")
 	}
-	if opts.ByteStringToString == ByteStringToStringAllowedWithExpectedLaterEncoding ||
-		opts.ByteStringExpectedFormat != ByteStringExpectedFormatNone {
+	if byteStringTextConversionEnabled(opts.ByteStringToString, opts.ByteStringExpectedFormat) {
 		for _, tagNum := range []uint64{
 			tagNumExpectedLaterEncodingBase64URL,
 			tagNumExpectedLaterEncodingBase64,
@@ -1446,6 +1445,20 @@ func (dm *decMode) getRegisteredTagItem(vt reflect.Type) *tagItem {
 	return nil
 }
 
+// byteStringTextConversionEnabled returns true if conversion between
+// byte strings and text encodings is configured.  When it is, the decoder
+// also handles tags 21-23 instead of treating them as unregistered tags.
+func (dm *decMode) byteStringTextConversionEnabled() bool {
+	// NOTE: this function is written to be inlinable.
+	return byteStringTextConversionEnabled(dm.byteStringToString, dm.byteStringExpectedFormat)
+}
+
+func byteStringTextConversionEnabled(byteStringToString ByteStringToStringMode, byteStringExpectedFormat ByteStringExpectedFormatMode) bool {
+	// NOTE: this function is written to be inlinable.
+	return byteStringToString == ByteStringToStringAllowedWithExpectedLaterEncoding ||
+		byteStringExpectedFormat != ByteStringExpectedFormatNone
+}
+
 type decoder struct {
 	data []byte
 	off  int // next read offset in data
@@ -1649,8 +1662,7 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 	case cborTypeByteString:
 		b, copied := d.parseByteString()
 
-		if d.dm.byteStringToString == ByteStringToStringAllowedWithExpectedLaterEncoding ||
-			d.dm.byteStringExpectedFormat != ByteStringExpectedFormatNone {
+		if d.dm.byteStringTextConversionEnabled() {
 			cb, converted, err := d.applyByteStringTextConversion(b, v.Type())
 			if err != nil {
 				return err
@@ -1715,7 +1727,7 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 		case tagNumExpectedLaterEncodingBase64URL, tagNumExpectedLaterEncodingBase64, tagNumExpectedLaterEncodingBase16:
 			// If conversion for interoperability with text encodings is not configured,
 			// treat tags 21-23 as unregistered tags.
-			if d.dm.byteStringToString == ByteStringToStringAllowedWithExpectedLaterEncoding || d.dm.byteStringExpectedFormat != ByteStringExpectedFormatNone {
+			if d.dm.byteStringTextConversionEnabled() {
 				return d.parseToValueWithExpectedLaterEncodingTag(v, tInfo, tagNum)
 			}
 		}
@@ -2149,8 +2161,7 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 			effectiveByteStringType = typeByteSlice
 		}
 
-		if d.dm.byteStringToString == ByteStringToStringAllowedWithExpectedLaterEncoding ||
-			d.dm.byteStringExpectedFormat != ByteStringExpectedFormatNone {
+		if d.dm.byteStringTextConversionEnabled() {
 			cb, converted, err := d.applyByteStringTextConversion(b, effectiveByteStringType)
 			if err != nil {
 				return nil, err
@@ -2253,8 +2264,7 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 		case tagNumExpectedLaterEncodingBase64URL, tagNumExpectedLaterEncodingBase64, tagNumExpectedLaterEncodingBase16:
 			// If conversion for interoperability with text encodings is not configured,
 			// treat tags 21-23 as unregistered tags.
-			if d.dm.byteStringToString == ByteStringToStringAllowedWithExpectedLaterEncoding ||
-				d.dm.byteStringExpectedFormat != ByteStringExpectedFormatNone {
+			if d.dm.byteStringTextConversionEnabled() {
 				return d.parseWithExpectedLaterEncodingTag(tagNum)
 			}
 		}
