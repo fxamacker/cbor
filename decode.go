@@ -1614,6 +1614,22 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 			if d.dm.jsonUnmarshalerTranscoder == nil {
 				break
 			}
+			if tagItem := d.dm.getRegisteredTagItem(tInfo.nonPtrType); tagItem != nil {
+				isTag, unmatchedLaterEncodingTagPrefix, tagContentOff, err := d.checkNextCBORDataForRegisteredItem(tagItem, tInfo)
+				if err != nil {
+					d.skip() // Skip next data item
+					return err
+				}
+				if unmatchedLaterEncodingTagPrefix {
+					// Data item is enclosed in tag number 21-23, which is
+					// handled by the tag case below.
+					break
+				}
+				if isTag {
+					// Skip exact matched tag numbers for the registered type
+					d.off = tagContentOff
+				}
+			}
 			return d.parseToJSONUnmarshaler(v)
 		}
 	}

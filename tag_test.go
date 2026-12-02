@@ -4,6 +4,7 @@
 package cbor
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1648,6 +1649,190 @@ func TestDecodeToRegisteredUnmarshaler(t *testing.T) {
 		want := rawCBORUnmarshaler{data: data}
 
 		var got rawCBORUnmarshaler
+		err := unmarshalWithDM(t, dm, data, &got)
+		checkUnmarshal(t, "dm.Unmarshal", got, err, want)
+	})
+}
+
+type rawJSONUnmarshaler struct {
+	data []byte
+}
+
+func (r *rawJSONUnmarshaler) UnmarshalJSON(data []byte) error {
+	r.data = append([]byte(nil), data...)
+	return nil
+}
+
+// TestDecodeToRegisteredJSONUnmarshaler tests that the registered tag number is checked
+// for registered types implementing json.Unmarshaler, and that the tag content is passed
+// to the transcoder.
+func TestDecodeToRegisteredJSONUnmarshaler(t *testing.T) {
+	// copyTranscoder passes CBOR data unchanged to UnmarshalJSON.
+	copyTranscoder := transcodeFunc(func(w io.Writer, r io.Reader) error {
+		_, err := io.Copy(w, r)
+		return err
+	})
+
+	decTagModes := []struct {
+		name string
+		dtm  DecTagMode
+	}{
+		{name: "DecTagRequired", dtm: DecTagRequired},
+		{name: "DecTagOptional", dtm: DecTagOptional},
+	}
+
+	type testCase struct {
+		name    string
+		opts    DecOptions
+		tagNums []uint64
+		data    []byte
+		want    rawJSONUnmarshaler
+	}
+
+	testCases := []testCase{
+		{
+			name:    "tag",
+			tagNums: []uint64{100},
+			data:    mustHexDecode("d86401"), // 100(1)
+			want:    rawJSONUnmarshaler{data: mustHexDecode("01")},
+		},
+		{
+			name:    "nested tags",
+			tagNums: []uint64{100, 101},
+			data:    mustHexDecode("d864d86501"), // 100(101(1))
+			want:    rawJSONUnmarshaler{data: mustHexDecode("01")},
+		},
+		{
+			name:    "null",
+			tagNums: []uint64{100},
+			data:    mustHexDecode("f6"), // null
+			want:    rawJSONUnmarshaler{data: mustHexDecode("f6")},
+		},
+		{
+			name:    "tag 23 prefix",
+			tagNums: []uint64{100},
+			data:    mustHexDecode("d7d86401"), // 23(100(1))
+			want:    rawJSONUnmarshaler{data: mustHexDecode("01")},
+		},
+		{
+			name:    "tag 23 prefix with ByteStringExpectedBase16",
+			opts:    DecOptions{ByteStringExpectedFormat: ByteStringExpectedBase16},
+			tagNums: []uint64{100},
+			data:    mustHexDecode("d7d86401"), // 23(100(1))
+			want:    rawJSONUnmarshaler{data: mustHexDecode("01")},
+		},
+	}
+	for _, tc := range testCases {
+		for _, dtm := range decTagModes {
+			name := dtm.name + "/" + tc.name
+			t.Run(name, func(t *testing.T) {
+				tags := NewTagSet()
+				mustAddTag(t, tags, TagOptions{EncTag: EncTagRequired, DecTag: dtm.dtm}, reflect.TypeFor[rawJSONUnmarshaler](), tc.tagNums[0], tc.tagNums[1:]...)
+
+				opts := tc.opts
+				opts.JSONUnmarshalerTranscoder = copyTranscoder
+				dm := mustDecModeWithTags(t, opts, tags)
+
+				var got rawJSONUnmarshaler
+				err := unmarshalWithDM(t, dm, tc.data, &got)
+				checkUnmarshal(t, "dm.Unmarshal", got, err, tc.want)
+			})
+		}
+	}
+
+	wrongTagTestCases := []testCase{
+		{
+			name:    "wrong tag",
+			tagNums: []uint64{100},
+			data:    mustHexDecode("d86501"), // 101(1)
+		},
+		{
+			name:    "fewer tags than registered",
+			tagNums: []uint64{100, 101},
+			data:    mustHexDecode("d86401"), // 100(1)
+		},
+		{
+			name:    "more tags than registered",
+			tagNums: []uint64{100},
+			data:    mustHexDecode("d864d86501"), // 100(101(1))
+		},
+	}
+	for _, tc := range wrongTagTestCases {
+		for _, dtm := range decTagModes {
+			name := dtm.name + "/" + tc.name
+			t.Run(name, func(t *testing.T) {
+				tags := NewTagSet()
+				mustAddTag(t, tags, TagOptions{EncTag: EncTagRequired, DecTag: dtm.dtm}, reflect.TypeFor[rawJSONUnmarshaler](), tc.tagNums[0], tc.tagNums[1:]...)
+
+				dm := mustDecModeWithTags(t, DecOptions{JSONUnmarshalerTranscoder: copyTranscoder}, tags)
+
+				var got rawJSONUnmarshaler
+				err := unmarshalWithDM(t, dm, tc.data, &got)
+				checkError[*WrongTagError](t, "dm.Unmarshal", err, "")
+			})
+		}
+
+		for _, dtm := range decTagModes {
+			name := dtm.name + "/" + tc.name + " to interface"
+			t.Run(name, func(t *testing.T) {
+				tags := NewTagSet()
+				mustAddTag(t, tags, TagOptions{EncTag: EncTagRequired, DecTag: dtm.dtm}, reflect.TypeFor[rawJSONUnmarshaler](), tc.tagNums[0], tc.tagNums[1:]...)
+
+				dm := mustDecModeWithTags(t, DecOptions{JSONUnmarshalerTranscoder: copyTranscoder}, tags)
+
+				var got json.Unmarshaler = &rawJSONUnmarshaler{}
+				err := unmarshalWithDM(t, dm, tc.data, &got)
+				checkError[*WrongTagError](t, "dm.Unmarshal", err, "")
+			})
+		}
+	}
+
+	noTagTestCases := []struct {
+		name    string
+		decTag  DecTagMode
+		tagNums []uint64
+		data    []byte
+		want    rawJSONUnmarshaler
+		wantErr bool
+	}{
+		{
+			name:    "DecTagRequired",
+			decTag:  DecTagRequired,
+			tagNums: []uint64{100},
+			data:    mustHexDecode("01"), // 1
+			wantErr: true,
+		},
+		{
+			name:    "DecTagOptional",
+			decTag:  DecTagOptional,
+			tagNums: []uint64{100},
+			data:    mustHexDecode("01"), // 1
+			want:    rawJSONUnmarshaler{data: mustHexDecode("01")},
+		},
+	}
+	for _, tc := range noTagTestCases {
+		t.Run(tc.name+"/no tag", func(t *testing.T) {
+			tags := NewTagSet()
+			mustAddTag(t, tags, TagOptions{EncTag: EncTagRequired, DecTag: tc.decTag}, reflect.TypeFor[rawJSONUnmarshaler](), tc.tagNums[0], tc.tagNums[1:]...)
+
+			dm := mustDecModeWithTags(t, DecOptions{JSONUnmarshalerTranscoder: copyTranscoder}, tags)
+
+			var got rawJSONUnmarshaler
+			err := unmarshalWithDM(t, dm, tc.data, &got)
+			checkUnmarshalCase[*UnmarshalTypeError](t, "dm.Unmarshal", got, err, tc.want, tc.wantErr, "")
+		})
+	}
+
+	t.Run("unregistered type", func(t *testing.T) {
+		tags := NewTagSet()
+		mustAddTag(t, tags, TagOptions{EncTag: EncTagRequired, DecTag: DecTagRequired}, reflect.TypeFor[number](), 100)
+
+		dm := mustDecModeWithTags(t, DecOptions{JSONUnmarshalerTranscoder: copyTranscoder}, tags)
+
+		data := mustHexDecode("d86501") // 101(1)
+		want := rawJSONUnmarshaler{data: data}
+
+		var got rawJSONUnmarshaler
 		err := unmarshalWithDM(t, dm, data, &got)
 		checkUnmarshal(t, "dm.Unmarshal", got, err, want)
 	})
