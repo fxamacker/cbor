@@ -50,33 +50,6 @@ func (bs *ByteString) UnmarshalCBOR(data []byte) error {
 		return err
 	}
 
-	return bs.unmarshalCBOR(data)
-}
-
-// unmarshalCBOR decodes CBOR byte string (major type 2) to ByteString.
-// Decoding CBOR null and CBOR undefined sets ByteString to be empty.
-// This function assumes data is well-formed, and does not perform bounds checking.
-// This function is called by Unmarshal().
-func (bs *ByteString) unmarshalCBOR(data []byte) error {
-	if bs == nil {
-		return errors.New("cbor.ByteString: UnmarshalCBOR on nil pointer")
-	}
-
-	// Decoding CBOR null and CBOR undefined to ByteString resets data.
-	// This behavior is similar to decoding CBOR null and CBOR undefined to []byte.
-	if len(data) == 1 && (data[0] == 0xf6 || data[0] == 0xf7) {
-		*bs = ""
-		return nil
-	}
-
-	d := decoder{data: data, dm: defaultDecMode}
-
-	// Check if CBOR data type is byte string
-	if typ := d.nextCBORType(); typ != cborTypeByteString {
-		return &UnmarshalTypeError{CBORType: typ.String(), GoType: typeByteString.String()}
-	}
-
-	b, _ := d.parseByteString()
-	*bs = ByteString(b)
-	return nil
+	d.reset(data)
+	return d.parseToByteString(bs)
 }

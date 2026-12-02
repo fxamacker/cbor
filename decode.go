@@ -15,6 +15,7 @@ import (
 	"math"
 	"math/big"
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -157,10 +158,6 @@ func Wellformed(data []byte) error {
 // must copy the CBOR data if it needs to use it after returning.
 type Unmarshaler interface {
 	UnmarshalCBOR([]byte) error
-}
-
-type unmarshaler interface {
-	unmarshalCBOR([]byte) error
 }
 
 // InvalidUnmarshalError describes an invalid argument passed to Unmarshal.
@@ -1525,7 +1522,7 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 
 	// Find the value to decode into by following pointers and non-empty interfaces.
 	// At this point, CBOR value is not nil/undefined if v is a pointer or interface.
-	if v.Kind() == reflect.Pointer || tInfo.spclType == specialTypeIface {
+	if v.Kind() == reflect.Pointer || tInfo.specialType == specialTypeInterface {
 		var resolved bool
 		var err error
 		v, tInfo, resolved, err = resolveDestination(v, tInfo, d.nextCBORType())
@@ -1558,9 +1555,9 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 		}
 	}
 
-	if tInfo.spclType != specialTypeNone {
-		switch tInfo.spclType {
-		case specialTypeEmptyIface:
+	if tInfo.specialType != specialTypeNone {
+		switch tInfo.specialType {
+		case specialTypeEmptyInterface:
 			iv, err := d.parse(false) // Skipped self-described CBOR tag number already.
 			if iv != nil {
 				v.Set(reflect.ValueOf(iv))
@@ -1573,7 +1570,16 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 		case specialTypeTime:
 			return d.parseToTime(v)
 
-		case specialTypeUnmarshalerIface:
+		case specialTypeByteString:
+			return d.parseToByteString(v.Addr().Interface().(*ByteString))
+
+		case specialTypeSimpleValue:
+			return d.parseToSimpleValue(v.Addr().Interface().(*SimpleValue))
+
+		case specialTypeRawTag:
+			return d.parseToRawTag(v.Addr().Interface().(*RawTag))
+
+		case specialTypeUnmarshaler:
 			if tagItem := d.dm.getRegisteredTagItem(tInfo.nonPtrType); tagItem != nil {
 				_, unmatchedLaterEncodingTagPrefix, _, err := d.checkNextCBORDataForRegisteredItem(tagItem, tInfo)
 				if err != nil {
@@ -1588,10 +1594,7 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 			}
 			return d.parseToUnmarshaler(v)
 
-		case specialTypeUnexportedUnmarshalerIface:
-			return d.parseToUnexportedUnmarshaler(v)
-
-		case specialTypeJSONUnmarshalerIface:
+		case specialTypeJSONUnmarshaler:
 			// This special type implies that the type does not also implement
 			// cbor.Umarshaler.
 			if d.dm.jsonUnmarshalerTranscoder == nil {
@@ -1984,24 +1987,73 @@ func (d *decoder) parseToUnmarshaler(v reflect.Value) error {
 	return errors.New("cbor: failed to assert " + v.Type().String() + " as cbor.Unmarshaler")
 }
 
-// parseToUnexportedUnmarshaler parses CBOR data to value implementing unmarshaler interface.
-// It assumes data is well-formed, and does not perform bounds checking.
-func (d *decoder) parseToUnexportedUnmarshaler(v reflect.Value) error {
-	if d.nextCBORNil() && v.Kind() == reflect.Pointer && v.IsNil() {
+func (d *decoder) parseToByteString(bs *ByteString) error {
+	// Decoding CBOR null and CBOR undefined to ByteString resets data.
+	// This behavior is similar to decoding CBOR null and CBOR undefined to []byte.
+	if d.nextCBORNil() {
+		*bs = ""
 		d.skip()
 		return nil
 	}
 
-	if v.Kind() != reflect.Pointer && v.CanAddr() {
-		v = v.Addr()
-	}
-	if u, ok := v.Interface().(unmarshaler); ok {
-		start := d.off
+	// Check if CBOR data type is byte string.
+	if typ := d.nextCBORType(); typ != cborTypeByteString {
 		d.skip()
-		return u.unmarshalCBOR(d.data[start:d.off])
+		return &UnmarshalTypeError{CBORType: typ.String(), GoType: typeByteString.String()}
 	}
+
+	b, _ := d.parseByteString()
+	*bs = ByteString(b)
+	return nil
+}
+
+func (d *decoder) parseToSimpleValue(sv *SimpleValue) error {
+	nextByte := d.data[d.off]
+	typ := getType(nextByte)
+	ai := getAdditionalInformation(nextByte)
+
+	// Check if CBOR data type is simple value.
+	if typ != cborTypePrimitives {
+		d.skip()
+		return &UnmarshalTypeError{CBORType: typ.String(), GoType: "SimpleValue"}
+	}
+	if ai > additionalInformationWith1ByteArgument {
+		d.skip()
+		return &UnmarshalTypeError{CBORType: typ.String(), GoType: "SimpleValue", errorMsg: "not simple values"}
+	}
+
+	_, _, val := d.readHead()
+
+	// It is safe to cast val to uint8 here because
+	// - data is already verified to be well-formed CBOR simple value and
+	// - val is <= math.MaxUint8.
+	*sv = SimpleValue(val) //nolint:gosec
+	return nil
+}
+
+func (d *decoder) parseToRawTag(rt *RawTag) error {
+	// Decoding CBOR null and CBOR undefined to cbor.RawTag is no-op.
+	if d.nextCBORNil() {
+		d.skip()
+		return nil
+	}
+
+	// Check if CBOR data type is tag.
+	if typ := d.nextCBORType(); typ != cborTypeTag {
+		d.skip()
+		return &UnmarshalTypeError{CBORType: typ.String(), GoType: typeRawTag.String()}
+	}
+
+	// Unmarshal tag number.
+	_, _, num := d.readHead()
+
+	// Unmarshal raw tag content.
+	contentOff := d.off
 	d.skip()
-	return errors.New("cbor: failed to assert " + v.Type().String() + " as cbor.unmarshaler")
+	c := d.data[contentOff:d.off]
+
+	*rt = RawTag{Number: num, Content: slices.Clone(c)}
+	return nil
 }
 
 // checkNextCBORDataForRegisteredItem checks the next CBOR data item against
@@ -3251,7 +3303,7 @@ func resolveDestination(
 	tInfo *typeInfo,
 	nextCBORType cborType,
 ) (_ reflect.Value, _ *typeInfo, resolved bool, _ error) {
-	for v.Kind() == reflect.Pointer || tInfo.spclType == specialTypeIface {
+	for v.Kind() == reflect.Pointer || tInfo.specialType == specialTypeInterface {
 		if v.Kind() == reflect.Pointer {
 			// Create new value for the pointer v to point to.
 			if v.IsNil() {
@@ -3287,16 +3339,15 @@ func resolveDestination(
 type jsonUnmarshaler interface{ UnmarshalJSON([]byte) error }
 
 var (
-	typeTime                  = reflect.TypeFor[time.Time]()
-	typeBigInt                = reflect.TypeFor[big.Int]()
-	typeUnmarshaler           = reflect.TypeFor[Unmarshaler]()
-	typeUnexportedUnmarshaler = reflect.TypeFor[unmarshaler]()
-	typeBinaryUnmarshaler     = reflect.TypeFor[encoding.BinaryUnmarshaler]()
-	typeTextUnmarshaler       = reflect.TypeFor[encoding.TextUnmarshaler]()
-	typeJSONUnmarshaler       = reflect.TypeFor[jsonUnmarshaler]()
-	typeString                = reflect.TypeFor[string]()
-	typeByteSlice             = reflect.TypeFor[[]byte]()
-	typeByte                  = reflect.TypeFor[byte]()
+	typeTime              = reflect.TypeFor[time.Time]()
+	typeBigInt            = reflect.TypeFor[big.Int]()
+	typeUnmarshaler       = reflect.TypeFor[Unmarshaler]()
+	typeBinaryUnmarshaler = reflect.TypeFor[encoding.BinaryUnmarshaler]()
+	typeTextUnmarshaler   = reflect.TypeFor[encoding.TextUnmarshaler]()
+	typeJSONUnmarshaler   = reflect.TypeFor[jsonUnmarshaler]()
+	typeString            = reflect.TypeFor[string]()
+	typeByteSlice         = reflect.TypeFor[[]byte]()
+	typeByte              = reflect.TypeFor[byte]()
 )
 
 func fillNil(_ cborType, v reflect.Value) error {
