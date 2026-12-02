@@ -1803,7 +1803,7 @@ func encodeBigInt(dst []byte, em *encMode, v reflect.Value) ([]byte, error) {
 	bi := new(big.Int).SetBytes(vbi.Bytes()) // bi is absolute value of v
 	if sign < 0 {
 		// For negative number, convert to CBOR encoded number (-v-1).
-		bi.Sub(bi, big.NewInt(1))
+		bi.Sub(bi, bigInt1)
 	}
 
 	if em.bigIntConvert == BigIntConvertShortest {

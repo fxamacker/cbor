@@ -1631,10 +1631,7 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 		_, _, val := d.readHead()
 		if val > math.MaxInt64 {
 			// CBOR negative integer overflows int64, use big.Int to store value.
-			bi := new(big.Int)
-			bi.SetUint64(val)
-			bi.Add(bi, big.NewInt(1))
-			bi.Neg(bi)
+			bi := setNegBigIntFromUint64(new(big.Int), val)
 
 			if tInfo.nonPtrType == typeBigInt {
 				*v.Addr().Interface().(*big.Int) = *bi
@@ -1712,49 +1709,8 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 	case cborTypeTag:
 		_, _, tagNum := d.readHead()
 		switch tagNum {
-		case tagNumUnsignedBignum:
-			// Bignum (tag 2) can be decoded to uint, int, float, slice, array, or big.Int.
-			b, copied := d.parseByteString()
-			bi := new(big.Int).SetBytes(b)
-
-			if tInfo.nonPtrType == typeBigInt {
-				*v.Addr().Interface().(*big.Int) = *bi
-				return nil
-			}
-			if tInfo.nonPtrKind == reflect.Slice || tInfo.nonPtrKind == reflect.Array {
-				return fillByteString(t, b, !copied, v, tInfo, ByteStringToStringForbidden, d.dm.binaryUnmarshaler, d.dm.textUnmarshaler)
-			}
-			if bi.IsUint64() {
-				return fillPositiveInt(t, bi.Uint64(), v)
-			}
-			return &UnmarshalTypeError{
-				CBORType: t.String(),
-				GoType:   tInfo.nonPtrType.String(),
-				errorMsg: bi.String() + " overflows " + v.Type().String(),
-			}
-
-		case tagNumNegativeBignum:
-			// Bignum (tag 3) can be decoded to int, float, slice, array, or big.Int.
-			b, copied := d.parseByteString()
-			bi := new(big.Int).SetBytes(b)
-			bi.Add(bi, big.NewInt(1))
-			bi.Neg(bi)
-
-			if tInfo.nonPtrType == typeBigInt {
-				*v.Addr().Interface().(*big.Int) = *bi
-				return nil
-			}
-			if tInfo.nonPtrKind == reflect.Slice || tInfo.nonPtrKind == reflect.Array {
-				return fillByteString(t, b, !copied, v, tInfo, ByteStringToStringForbidden, d.dm.binaryUnmarshaler, d.dm.textUnmarshaler)
-			}
-			if bi.IsInt64() {
-				return fillNegativeInt(t, bi.Int64(), v)
-			}
-			return &UnmarshalTypeError{
-				CBORType: t.String(),
-				GoType:   tInfo.nonPtrType.String(),
-				errorMsg: bi.String() + " overflows " + v.Type().String(),
-			}
+		case tagNumUnsignedBignum, tagNumNegativeBignum:
+			return d.parseBignumToValue(v, tInfo, tagNum)
 
 		case tagNumExpectedLaterEncodingBase64URL, tagNumExpectedLaterEncodingBase64, tagNumExpectedLaterEncodingBase16:
 			// If conversion for interoperability with text encodings is not configured,
@@ -1961,6 +1917,41 @@ func (d *decoder) parseTime() (time.Time, bool, error) {
 	}
 }
 
+// parseBignumToValue decodes bignum (tag 2 and 3 content) to v.
+// Tag 2 bignum can be decoded to uint, int, float, slice, array, or big.Int.
+// Tag 3 bignum can be decoded to int, float, slice, array, or big.Int.
+func (d *decoder) parseBignumToValue(v reflect.Value, tInfo *typeInfo, tagNum uint64) error {
+	b, copied := d.parseByteString()
+
+	bi := new(big.Int)
+	if tagNum == tagNumUnsignedBignum {
+		bi = bi.SetBytes(b)
+	} else {
+		bi = setNegBigIntFromBytes(bi, b)
+	}
+
+	if tInfo.nonPtrType == typeBigInt {
+		*v.Addr().Interface().(*big.Int) = *bi
+		return nil
+	}
+
+	t := cborTypeTag
+	if tInfo.nonPtrKind == reflect.Slice || tInfo.nonPtrKind == reflect.Array {
+		return fillByteString(t, b, !copied, v, tInfo, ByteStringToStringForbidden, d.dm.binaryUnmarshaler, d.dm.textUnmarshaler)
+	}
+	if bi.IsUint64() {
+		return fillPositiveInt(t, bi.Uint64(), v)
+	}
+	if bi.IsInt64() {
+		return fillNegativeInt(t, bi.Int64(), v)
+	}
+	return &UnmarshalTypeError{
+		CBORType: t.String(),
+		GoType:   tInfo.nonPtrType.String(),
+		errorMsg: bi.String() + " overflows " + v.Type().String(),
+	}
+}
+
 // parseToUnmarshaler parses CBOR data to value implementing Unmarshaler interface.
 // It assumes data is well-formed, and does not perform bounds checking.
 func (d *decoder) parseToUnmarshaler(v reflect.Value) error {
@@ -2121,10 +2112,7 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 		case IntDecConvertSignedOrBigInt:
 			if val > math.MaxInt64 {
 				bi := new(big.Int).SetUint64(val)
-				if d.dm.bigIntDec == BigIntDecodePointer {
-					return bi, nil
-				}
-				return *bi, nil
+				return bigIntToAny(bi, d.dm.bigIntDec), nil
 			}
 
 			return int64(val), nil
@@ -2138,9 +2126,7 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 
 		if val > math.MaxInt64 {
 			// CBOR negative integer value overflows Go int64, use big.Int instead.
-			bi := new(big.Int).SetUint64(val)
-			bi.Add(bi, big.NewInt(1))
-			bi.Neg(bi)
+			bi := setNegBigIntFromUint64(new(big.Int), val)
 
 			if d.dm.intDec == IntDecConvertSignedOrFail {
 				return nil, &UnmarshalTypeError{
@@ -2150,10 +2136,7 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 				}
 			}
 
-			if d.dm.bigIntDec == BigIntDecodePointer {
-				return bi, nil
-			}
-			return *bi, nil
+			return bigIntToAny(bi, d.dm.bigIntDec), nil
 		}
 
 		nValue := int64(-1) ^ int64(val)
@@ -2260,22 +2243,12 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 		case tagNumUnsignedBignum:
 			b, _ := d.parseByteString()
 			bi := new(big.Int).SetBytes(b)
-
-			if d.dm.bigIntDec == BigIntDecodePointer {
-				return bi, nil
-			}
-			return *bi, nil
+			return bigIntToAny(bi, d.dm.bigIntDec), nil
 
 		case tagNumNegativeBignum:
 			b, _ := d.parseByteString()
-			bi := new(big.Int).SetBytes(b)
-			bi.Add(bi, big.NewInt(1))
-			bi.Neg(bi)
-
-			if d.dm.bigIntDec == BigIntDecodePointer {
-				return bi, nil
-			}
-			return *bi, nil
+			bi := setNegBigIntFromBytes(new(big.Int), b)
+			return bigIntToAny(bi, d.dm.bigIntDec), nil
 
 		case tagNumExpectedLaterEncodingBase64URL, tagNumExpectedLaterEncodingBase64, tagNumExpectedLaterEncodingBase16:
 			// If conversion for interoperability with text encodings is not configured,

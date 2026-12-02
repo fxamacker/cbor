@@ -346,10 +346,7 @@ func (di *diagnose) item() error { //nolint:gocyclo
 		_, _, val := di.d.readHead()
 		if val > math.MaxInt64 {
 			// CBOR negative integer overflows int64, use big.Int to store value.
-			bi := new(big.Int)
-			bi.SetUint64(val)
-			bi.Add(bi, big.NewInt(1))
-			bi.Neg(bi)
+			bi := setNegBigIntFromUint64(new(big.Int), val)
 			di.w.WriteString(bi.String())
 			return nil
 		}
@@ -433,9 +430,7 @@ func (di *diagnose) item() error { //nolint:gocyclo
 			}
 
 			b, _ := di.d.parseByteString()
-			bi := new(big.Int).SetBytes(b)
-			bi.Add(bi, big.NewInt(1))
-			bi.Neg(bi)
+			bi := setNegBigIntFromBytes(new(big.Int), b)
 			di.w.WriteString(bi.String())
 			return nil
 
