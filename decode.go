@@ -1565,10 +1565,10 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 			return err
 
 		case specialTypeTag:
-			return d.parseToTag(v)
+			return d.parseToTag(v.Addr().Interface().(*Tag))
 
 		case specialTypeTime:
-			return d.parseToTime(v)
+			return d.parseToTime(v.Addr().Interface().(*time.Time))
 
 		case specialTypeByteString:
 			return d.parseToByteString(v.Addr().Interface().(*ByteString))
@@ -1764,15 +1764,14 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 	return nil
 }
 
-func (d *decoder) parseToTag(v reflect.Value) error {
+func (d *decoder) parseToTag(v *Tag) error {
 	if d.nextCBORNil() {
 		// Decoding CBOR null and undefined to cbor.Tag is no-op.
 		d.skip()
 		return nil
 	}
 
-	t := d.nextCBORType()
-	if t != cborTypeTag {
+	if t := d.nextCBORType(); t != cborTypeTag {
 		d.skip()
 		return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTag.String()}
 	}
@@ -1786,29 +1785,17 @@ func (d *decoder) parseToTag(v reflect.Value) error {
 		return err
 	}
 
-	*v.Addr().Interface().(*Tag) = Tag{num, content}
+	*v = Tag{num, content}
 	return nil
 }
 
-func (d *decoder) parseToTime(v reflect.Value) error {
+func (d *decoder) parseToTime(v *time.Time) error {
 	if d.nextCBORNil() {
 		// Decoding CBOR null and undefined to time.Time is no-op.
 		d.skip()
 		return nil
 	}
-	tm, ok, err := d.parseTime()
-	if err != nil {
-		return err
-	}
-	if ok {
-		*v.Addr().Interface().(*time.Time) = tm
-	}
-	return nil
-}
 
-// parseTime decodes the current data item as a time.Time. The bool return value is false if and
-// only if the destination value should remain unmodified.
-func (d *decoder) parseTime() (time.Time, bool, error) {
 	// Verify that tag number or absence of tag number is acceptable to specified timeTag.
 	if t := d.nextCBORType(); t == cborTypeTag {
 		if d.dm.timeTag == DecTagIgnored {
@@ -1819,20 +1806,20 @@ func (d *decoder) parseTime() (time.Time, bool, error) {
 			}
 			if d.nextCBORNil() {
 				d.skip()
-				return time.Time{}, false, nil
+				return nil
 			}
 		} else {
 			// Read tag number
 			_, _, tagNum := d.readHead()
 			if tagNum != 0 && tagNum != 1 {
-				d.skip()                                                                                                                            // skip tag content
-				return time.Time{}, false, errors.New("cbor: wrong tag number for time.Time, got " + strconv.Itoa(int(tagNum)) + ", expect 0 or 1") //nolint:gosec
+				d.skip()                                                                                                        // skip tag content
+				return errors.New("cbor: wrong tag number for time.Time, got " + strconv.Itoa(int(tagNum)) + ", expect 0 or 1") //nolint:gosec
 			}
 		}
 	} else {
 		if d.dm.timeTag == DecTagRequired {
 			d.skip()
-			return time.Time{}, false, &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String(), errorMsg: "expect CBOR tag value"}
+			return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String(), errorMsg: "expect CBOR tag value"}
 		}
 	}
 
@@ -1840,14 +1827,15 @@ func (d *decoder) parseTime() (time.Time, bool, error) {
 	case cborTypeByteString:
 		if d.dm.byteStringToTime == ByteStringToTimeAllowed {
 			b, _ := d.parseByteString()
-			t, err := time.Parse(time.RFC3339, string(b))
+			tm, err := time.Parse(time.RFC3339, string(b))
 			if err != nil {
-				return time.Time{}, false, fmt.Errorf("cbor: cannot set %q for time.Time: %w", string(b), err)
+				return fmt.Errorf("cbor: cannot set %q for time.Time: %w", string(b), err)
 			}
-			return t, true, nil
+			*v = tm
+			return nil
 		}
 		d.skip()
-		return time.Time{}, false, &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
+		return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
 
 	case cborTypeTextString:
 		s, isSmallText := d.tryParseSmallTextString()
@@ -1855,25 +1843,27 @@ func (d *decoder) parseTime() (time.Time, bool, error) {
 			var err error
 			s, err = d.parseTextString()
 			if err != nil {
-				return time.Time{}, false, err
+				return err
 			}
 		}
-		t, err := time.Parse(time.RFC3339, string(s))
+		tm, err := time.Parse(time.RFC3339, string(s))
 		if err != nil {
-			return time.Time{}, false, errors.New("cbor: cannot set " + string(s) + " for time.Time: " + err.Error())
+			return errors.New("cbor: cannot set " + string(s) + " for time.Time: " + err.Error())
 		}
-		return t, true, nil
+		*v = tm
+		return nil
 
 	case cborTypePositiveInt:
 		_, _, val := d.readHead()
 		if val > math.MaxInt64 {
-			return time.Time{}, false, &UnmarshalTypeError{
+			return &UnmarshalTypeError{
 				CBORType: t.String(),
 				GoType:   typeTime.String(),
 				errorMsg: fmt.Sprintf("%d overflows Go's int64", val),
 			}
 		}
-		return time.Unix(int64(val), 0), true, nil
+		*v = time.Unix(int64(val), 0)
+		return nil
 
 	case cborTypeNegativeInt:
 		_, _, val := d.readHead()
@@ -1881,19 +1871,20 @@ func (d *decoder) parseTime() (time.Time, bool, error) {
 			if val == math.MaxUint64 {
 				// Maximum absolute value representable by negative integer is 2^64,
 				// not 2^64-1, so it overflows uint64.
-				return time.Time{}, false, &UnmarshalTypeError{
+				return &UnmarshalTypeError{
 					CBORType: t.String(),
 					GoType:   typeTime.String(),
 					errorMsg: "-18446744073709551616 overflows Go's int64",
 				}
 			}
-			return time.Time{}, false, &UnmarshalTypeError{
+			return &UnmarshalTypeError{
 				CBORType: t.String(),
 				GoType:   typeTime.String(),
 				errorMsg: fmt.Sprintf("-%d overflows Go's int64", val+1),
 			}
 		}
-		return time.Unix(int64(-1)^int64(val), 0), true, nil
+		*v = time.Unix(int64(-1)^int64(val), 0)
+		return nil
 
 	case cborTypePrimitives:
 		_, ai, val := d.readHead()
@@ -1909,26 +1900,28 @@ func (d *decoder) parseTime() (time.Time, bool, error) {
 			f = math.Float64frombits(val)
 
 		default:
-			return time.Time{}, false, &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
+			return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
 		}
 
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			// https://www.rfc-editor.org/rfc/rfc8949.html#section-3.4.2-6
-			return time.Time{}, true, nil
+			*v = time.Time{}
+			return nil
 		}
 		seconds, fractional := math.Modf(f)
 		if seconds >= math.MaxInt64 || seconds < math.MinInt64 {
-			return time.Time{}, false, &UnmarshalTypeError{
+			return &UnmarshalTypeError{
 				CBORType: t.String(),
 				GoType:   typeTime.String(),
 				errorMsg: fmt.Sprintf("%v overflows Go's int64", f),
 			}
 		}
-		return time.Unix(int64(seconds), int64(fractional*1e9)), true, nil
+		*v = time.Unix(int64(seconds), int64(fractional*1e9))
+		return nil
 
 	default:
 		d.skip()
-		return time.Time{}, false, &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
+		return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
 	}
 }
 
@@ -2264,7 +2257,8 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 		switch tagNum {
 		case tagNumRFC3339Time, tagNumEpochTime:
 			d.off = tagOff
-			tm, _, err := d.parseTime()
+			var tm time.Time
+			err := d.parseToTime(&tm)
 			if err != nil {
 				return nil, err
 			}
