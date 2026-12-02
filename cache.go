@@ -32,31 +32,31 @@ type specialType int
 
 const (
 	specialTypeNone specialType = iota
-	specialTypeUnmarshaler
 	specialTypeEmptyInterface
-	specialTypeInterface
 	specialTypeTag
 	specialTypeTime
 	specialTypeByteString
 	specialTypeSimpleValue
 	specialTypeRawTag
-	specialTypeJSONUnmarshaler
 )
 
 type typeInfo struct {
-	elemTypeInfo               *typeInfo
-	keyTypeInfo                *typeInfo
-	typ                        reflect.Type
-	kind                       reflect.Kind
-	nonPtrType                 reflect.Type
-	nonPtrKind                 reflect.Kind
-	specialType                specialType
-	implBinaryUnmarshaler      bool
-	implTextUnmarshaler        bool
-	elemIsUint8                bool
-	nonPtrTypeIsString         bool
-	typeIsString               bool
-	keyNeedsHashableValueCheck bool
+	elemTypeInfo                  *typeInfo
+	keyTypeInfo                   *typeInfo
+	typ                           reflect.Type
+	kind                          reflect.Kind
+	nonPtrType                    reflect.Type
+	nonPtrKind                    reflect.Kind
+	specialType                   specialType
+	implBinaryUnmarshaler         bool
+	implTextUnmarshaler           bool
+	implCBORUnmarshaler           bool
+	implJSONUnmarshaler           bool
+	elemIsUint8                   bool
+	nonPtrTypeIsNonEmptyInterface bool
+	nonPtrTypeIsString            bool
+	typeIsString                  bool
+	keyNeedsHashableValueCheck    bool
 }
 
 func newTypeInfo(t reflect.Type, newTypeInfos map[reflect.Type]*typeInfo) *typeInfo {
@@ -77,31 +77,45 @@ func newTypeInfo(t reflect.Type, newTypeInfos map[reflect.Type]*typeInfo) *typeI
 	tInfo.nonPtrType = t
 	tInfo.nonPtrKind = k
 
-	if k == reflect.Interface {
-		if t.NumMethod() == 0 {
-			tInfo.specialType = specialTypeEmptyInterface
-		} else {
-			tInfo.specialType = specialTypeInterface
-		}
-	} else if t == typeTag {
+	switch t {
+	case typeTag:
 		tInfo.specialType = specialTypeTag
-	} else if t == typeTime {
-		tInfo.specialType = specialTypeTime
-	} else if t == typeByteString {
-		tInfo.specialType = specialTypeByteString
-	} else if t == typeSimpleValue {
-		tInfo.specialType = specialTypeSimpleValue
-	} else if t == typeRawTag {
-		tInfo.specialType = specialTypeRawTag
-	} else if reflect.PointerTo(t).Implements(typeUnmarshaler) {
-		tInfo.specialType = specialTypeUnmarshaler
-	} else if reflect.PointerTo(t).Implements(typeJSONUnmarshaler) {
-		tInfo.specialType = specialTypeJSONUnmarshaler
-	}
 
-	tInfo.implBinaryUnmarshaler = reflect.PointerTo(t).Implements(typeBinaryUnmarshaler)
-	tInfo.implTextUnmarshaler = reflect.PointerTo(t).Implements(typeTextUnmarshaler)
-	tInfo.nonPtrTypeIsString = t == typeString
+	case typeTime:
+		tInfo.specialType = specialTypeTime
+
+	case typeByteString:
+		tInfo.specialType = specialTypeByteString
+
+	case typeSimpleValue:
+		tInfo.specialType = specialTypeSimpleValue
+
+	case typeRawTag:
+		tInfo.specialType = specialTypeRawTag
+
+	case typeString:
+		tInfo.nonPtrTypeIsString = true
+
+	default:
+		switch k {
+		case reflect.Interface:
+			if t.NumMethod() == 0 {
+				tInfo.specialType = specialTypeEmptyInterface
+			} else {
+				tInfo.nonPtrTypeIsNonEmptyInterface = true
+			}
+
+		default:
+			pt := reflect.PointerTo(t)
+			tInfo.implCBORUnmarshaler = pt.Implements(typeUnmarshaler)
+			if !tInfo.implCBORUnmarshaler {
+				// cbor.Unmarshaler has precedence over json.Unmarshaler.
+				tInfo.implJSONUnmarshaler = pt.Implements(typeJSONUnmarshaler)
+			}
+			tInfo.implBinaryUnmarshaler = pt.Implements(typeBinaryUnmarshaler)
+			tInfo.implTextUnmarshaler = pt.Implements(typeTextUnmarshaler)
+		}
+	}
 
 	switch k {
 	case reflect.Array, reflect.Slice:
