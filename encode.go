@@ -27,11 +27,18 @@ import (
 //
 // Marshal uses the following encoding rules:
 //
-// If value implements the Marshaler interface, Marshal calls its
-// MarshalCBOR method.
+// If value implements any of the following interfaces, Marshal uses the first
+// one that applies in this order:
 //
-// If value implements encoding.BinaryMarshaler, Marshal calls its
-// MarshalBinary method and encode it as CBOR byte string.
+//  1. Marshaler: Marshal calls the value's MarshalCBOR method.
+//  2. json.Marshaler, if EncOptions.JSONMarshalerTranscoder is set: Marshal
+//     calls the value's MarshalJSON method and transcodes the result to CBOR.
+//  3. encoding.BinaryMarshaler, if EncOptions.BinaryMarshaler is
+//     BinaryMarshalerByteString: Marshal calls the value's MarshalBinary method
+//     and encodes the result as CBOR byte string.
+//  4. encoding.TextMarshaler, if EncOptions.TextMarshaler is
+//     TextMarshalerTextString: Marshal calls the value's MarshalText method and
+//     encodes the result as CBOR text string.
 //
 // Boolean values encode as CBOR booleans (type 7).
 //
@@ -623,14 +630,17 @@ type EncOptions struct {
 	ByteArray ByteArrayMode
 
 	// BinaryMarshaler specifies how to encode types that implement encoding.BinaryMarshaler.
+	// See Marshal for the order in which marshaler interfaces are used.
 	BinaryMarshaler BinaryMarshalerMode
 
 	// TextMarshaler specifies how to encode types that implement encoding.TextMarshaler.
+	// See Marshal for the order in which marshaler interfaces are used.
 	TextMarshaler TextMarshalerMode
 
 	// JSONMarshalerTranscoder sets the transcoding scheme used to marshal types that implement
 	// json.Marshaler but do not also implement cbor.Marshaler. If nil, encoding behavior is not
 	// influenced by whether or not a type implements json.Marshaler.
+	// See Marshal for the order in which marshaler interfaces are used.
 	JSONMarshalerTranscoder Transcoder
 
 	// ToIndefArrayStructTag specifies whether the `toindefarray` struct tag option is honored.
@@ -2264,6 +2274,21 @@ func newEncodeFunc(t reflect.Type, newEncodeFuncs map[reflect.Type]*inProgressEn
 	if reflect.PointerTo(t).Implements(typeMarshaler) {
 		return encodeMarshalerType, alwaysNotEmpty, getIsZeroFunc(t)
 	}
+	if reflect.PointerTo(t).Implements(typeJSONMarshaler) {
+		defer func() {
+			// capture encoding method used for modes that don't support transcoding
+			// from types that implement json.Marshaler.
+			jme := jsonMarshalerEncoder{
+				alternateEncode:  ef,
+				alternateIsEmpty: ief,
+				alternateIsZero:  izfOrDefault(t, izf),
+				isZeroFunc:       baseIzf,
+			}
+			ef = jme.encode
+			ief = jme.isEmpty
+			izf = jme.isZero
+		}()
+	}
 	if reflect.PointerTo(t).Implements(typeBinaryMarshaler) {
 		defer func() {
 			// capture encoding method used for modes that disable BinaryMarshaler
@@ -2290,21 +2315,6 @@ func newEncodeFunc(t reflect.Type, newEncodeFuncs map[reflect.Type]*inProgressEn
 			ef = tme.encode
 			ief = tme.isEmpty
 			izf = tme.isZero
-		}()
-	}
-	if reflect.PointerTo(t).Implements(typeJSONMarshaler) {
-		defer func() {
-			// capture encoding method used for modes that don't support transcoding
-			// from types that implement json.Marshaler.
-			jme := jsonMarshalerEncoder{
-				alternateEncode:  ef,
-				alternateIsEmpty: ief,
-				alternateIsZero:  izfOrDefault(t, izf),
-				isZeroFunc:       baseIzf,
-			}
-			ef = jme.encode
-			ief = jme.isEmpty
-			izf = jme.isZero
 		}()
 	}
 

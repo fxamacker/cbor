@@ -26,13 +26,21 @@ import (
 // using default decoding options.  If v is nil, not a pointer, or
 // a nil pointer, Unmarshal returns an error.
 //
-// To unmarshal CBOR into a value implementing the Unmarshaler interface,
-// Unmarshal calls that value's UnmarshalCBOR method with a valid
-// CBOR value.
+// To unmarshal CBOR into a value implementing any of the following
+// interfaces, Unmarshal uses the first one that applies in this order:
 //
-// To unmarshal CBOR byte string into a value implementing the
-// encoding.BinaryUnmarshaler interface, Unmarshal calls that value's
-// UnmarshalBinary method with decoded CBOR byte string.
+//  1. Unmarshaler: Unmarshal calls the value's UnmarshalCBOR method.
+//  2. json.Unmarshaler, if DecOptions.JSONUnmarshalerTranscoder is set:
+//     Unmarshal transcodes the CBOR data item to JSON and calls the
+//     value's UnmarshalJSON method.
+//  3. encoding.BinaryUnmarshaler, if DecOptions.BinaryUnmarshaler is
+//     BinaryUnmarshalerByteString: for a CBOR byte string, Unmarshal
+//     calls the value's UnmarshalBinary method with decoded CBOR byte
+//     string.
+//  4. encoding.TextUnmarshaler, if DecOptions.TextUnmarshaler is
+//     TextUnmarshalerTextString: for a CBOR text string, Unmarshal
+//     calls the value's UnmarshalText method with decoded CBOR text
+//     string.
 //
 // To unmarshal CBOR into a pointer, Unmarshal sets the pointer to nil
 // if CBOR data is null (0xf6) or undefined (0xf7).  Otherwise, Unmarshal
@@ -917,15 +925,18 @@ type DecOptions struct {
 
 	// BinaryUnmarshaler specifies how to decode into types that implement
 	// encoding.BinaryUnmarshaler.
+	// See Unmarshal for the order in which unmarshaler interfaces are used.
 	BinaryUnmarshaler BinaryUnmarshalerMode
 
 	// TextUnmarshaler specifies how to decode into types that implement
 	// encoding.TextUnmarshaler.
+	// See Unmarshal for the order in which unmarshaler interfaces are used.
 	TextUnmarshaler TextUnmarshalerMode
 
 	// JSONUnmarshalerTranscoder sets the transcoding scheme used to unmarshal types that
 	// implement json.Unmarshaler but do not also implement cbor.Unmarshaler. If nil, decoding
 	// behavior is not influenced by whether or not a type implements json.Unmarshaler.
+	// See Unmarshal for the order in which unmarshaler interfaces are used.
 	JSONUnmarshalerTranscoder Transcoder
 }
 
