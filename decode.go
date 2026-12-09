@@ -954,8 +954,7 @@ func (opts DecOptions) validForTags(tags TagSet) error { //nolint:gocritic // ig
 	if tags == nil {
 		return errors.New("cbor: cannot create DecMode with nil value as TagSet")
 	}
-	if opts.ByteStringToString == ByteStringToStringAllowedWithExpectedLaterEncoding ||
-		opts.ByteStringExpectedFormat != ByteStringExpectedFormatNone {
+	if byteStringTextConversionEnabled(opts.ByteStringToString, opts.ByteStringExpectedFormat) {
 		for _, tagNum := range []uint64{
 			tagNumExpectedLaterEncodingBase64URL,
 			tagNumExpectedLaterEncodingBase64,
@@ -1446,6 +1445,20 @@ func (dm *decMode) getRegisteredTagItem(vt reflect.Type) *tagItem {
 	return nil
 }
 
+// byteStringTextConversionEnabled returns true if conversion between
+// byte strings and text encodings is configured.  When it is, the decoder
+// also handles tags 21-23 instead of treating them as unregistered tags.
+func (dm *decMode) byteStringTextConversionEnabled() bool {
+	// NOTE: this function is written to be inlinable.
+	return byteStringTextConversionEnabled(dm.byteStringToString, dm.byteStringExpectedFormat)
+}
+
+func byteStringTextConversionEnabled(byteStringToString ByteStringToStringMode, byteStringExpectedFormat ByteStringExpectedFormatMode) bool {
+	// NOTE: this function is written to be inlinable.
+	return byteStringToString == ByteStringToStringAllowedWithExpectedLaterEncoding ||
+		byteStringExpectedFormat != ByteStringExpectedFormatNone
+}
+
 type decoder struct {
 	data []byte
 	off  int // next read offset in data
@@ -1485,15 +1498,10 @@ func (d *decoder) value(v any) error {
 // parseToValue decodes CBOR data to value.  It assumes data is well-formed,
 // and does not perform bounds checking.
 func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolint:gocyclo
-	// Strip self-described CBOR tag number before checking for CBOR null/undefined,
-	// so that 55799(null) decodes the same as null.
-	for d.nextCBORType() == cborTypeTag {
-		off := d.off
-		_, _, tagNum := d.readHead()
-		if tagNum != tagNumSelfDescribedCBOR {
-			d.off = off
-			break
-		}
+	if d.nextCBORType() == cborTypeTag {
+		// Strip self-described CBOR tag number before checking for CBOR null/undefined,
+		// so that 55799(null) decodes the same as null.
+		d.skipSelfDescribedTags()
 	}
 
 	// Decode CBOR null or undefined values into a pointer or interface by setting it to nil.
@@ -1517,34 +1525,15 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 
 	// Find the value to decode into by following pointers and non-empty interfaces.
 	// At this point, CBOR value is not nil/undefined if v is a pointer or interface.
-	for v.Kind() == reflect.Pointer || tInfo.spclType == specialTypeIface {
-		if v.Kind() == reflect.Pointer {
-			// Create new value for the pointer v to point to.
-			if v.IsNil() {
-				if !v.CanSet() {
-					d.skip()
-					return errors.New("cbor: cannot set new value for " + v.Type().String())
-				}
-				v.Set(reflect.New(v.Type().Elem()))
-			}
-			v = v.Elem()
-		} else if !v.IsNil() {
-			// Decode into the value in the interface only if the value is a non-nil pointer.
-			// Any other value in the interface is unaddressable and can't be decoded into.
-			e := v.Elem()
-			if e.Kind() != reflect.Pointer || e.IsNil() {
-				cType := d.nextCBORType()
-				d.skip()
-				return &UnmarshalTypeError{
-					CBORType: cType.String(),
-					GoType:   tInfo.nonPtrType.String(),
-				}
-			}
-
-			// Use value type
-			v = e
-			tInfo = getTypeInfo(v.Type())
-		} else {
+	if v.Kind() == reflect.Pointer || tInfo.spclType == specialTypeIface {
+		var resolved bool
+		var err error
+		v, tInfo, resolved, err = resolveDestination(v, tInfo, d.nextCBORType())
+		if err != nil {
+			d.skip()
+			return err
+		}
+		if !resolved {
 			// Create and use registered type if CBOR data is registered tag
 			if d.dm.tags != nil && d.nextCBORType() == cborTypeTag {
 
@@ -1561,15 +1550,10 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 					if registeredType.Implements(tInfo.nonPtrType) ||
 						reflect.PointerTo(registeredType).Implements(tInfo.nonPtrType) {
 						v.Set(reflect.New(registeredType))
-						v = v.Elem()
+						v = v.Elem().Elem()
 						tInfo = getTypeInfo(registeredType)
 					}
 				}
-			}
-
-			if v.Kind() == reflect.Interface {
-				// No registered type was created, so v remains a nil interface.
-				break
 			}
 		}
 	}
@@ -1587,19 +1571,7 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 			return d.parseToTag(v)
 
 		case specialTypeTime:
-			if d.nextCBORNil() {
-				// Decoding CBOR null and undefined to time.Time is no-op.
-				d.skip()
-				return nil
-			}
-			tm, ok, err := d.parseToTime()
-			if err != nil {
-				return err
-			}
-			if ok {
-				*v.Addr().Interface().(*time.Time) = tm
-			}
-			return nil
+			return d.parseToTime(v)
 
 		case specialTypeUnmarshalerIface:
 			if tagItem := d.dm.getRegisteredTagItem(tInfo.nonPtrType); tagItem != nil {
@@ -1672,10 +1644,7 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 		_, _, val := d.readHead()
 		if val > math.MaxInt64 {
 			// CBOR negative integer overflows int64, use big.Int to store value.
-			bi := new(big.Int)
-			bi.SetUint64(val)
-			bi.Add(bi, big.NewInt(1))
-			bi.Neg(bi)
+			bi := setNegBigIntFromUint64(new(big.Int), val)
 
 			if tInfo.nonPtrType == typeBigInt {
 				*v.Addr().Interface().(*big.Int) = *bi
@@ -1693,8 +1662,7 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 	case cborTypeByteString:
 		b, copied := d.parseByteString()
 
-		if d.dm.byteStringToString == ByteStringToStringAllowedWithExpectedLaterEncoding ||
-			d.dm.byteStringExpectedFormat != ByteStringExpectedFormatNone {
+		if d.dm.byteStringTextConversionEnabled() {
 			cb, converted, err := d.applyByteStringTextConversion(b, v.Type())
 			if err != nil {
 				return err
@@ -1753,54 +1721,13 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 	case cborTypeTag:
 		_, _, tagNum := d.readHead()
 		switch tagNum {
-		case tagNumUnsignedBignum:
-			// Bignum (tag 2) can be decoded to uint, int, float, slice, array, or big.Int.
-			b, copied := d.parseByteString()
-			bi := new(big.Int).SetBytes(b)
-
-			if tInfo.nonPtrType == typeBigInt {
-				*v.Addr().Interface().(*big.Int) = *bi
-				return nil
-			}
-			if tInfo.nonPtrKind == reflect.Slice || tInfo.nonPtrKind == reflect.Array {
-				return fillByteString(t, b, !copied, v, tInfo, ByteStringToStringForbidden, d.dm.binaryUnmarshaler, d.dm.textUnmarshaler)
-			}
-			if bi.IsUint64() {
-				return fillPositiveInt(t, bi.Uint64(), v)
-			}
-			return &UnmarshalTypeError{
-				CBORType: t.String(),
-				GoType:   tInfo.nonPtrType.String(),
-				errorMsg: bi.String() + " overflows " + v.Type().String(),
-			}
-
-		case tagNumNegativeBignum:
-			// Bignum (tag 3) can be decoded to int, float, slice, array, or big.Int.
-			b, copied := d.parseByteString()
-			bi := new(big.Int).SetBytes(b)
-			bi.Add(bi, big.NewInt(1))
-			bi.Neg(bi)
-
-			if tInfo.nonPtrType == typeBigInt {
-				*v.Addr().Interface().(*big.Int) = *bi
-				return nil
-			}
-			if tInfo.nonPtrKind == reflect.Slice || tInfo.nonPtrKind == reflect.Array {
-				return fillByteString(t, b, !copied, v, tInfo, ByteStringToStringForbidden, d.dm.binaryUnmarshaler, d.dm.textUnmarshaler)
-			}
-			if bi.IsInt64() {
-				return fillNegativeInt(t, bi.Int64(), v)
-			}
-			return &UnmarshalTypeError{
-				CBORType: t.String(),
-				GoType:   tInfo.nonPtrType.String(),
-				errorMsg: bi.String() + " overflows " + v.Type().String(),
-			}
+		case tagNumUnsignedBignum, tagNumNegativeBignum:
+			return d.parseBignumToValue(v, tInfo, tagNum)
 
 		case tagNumExpectedLaterEncodingBase64URL, tagNumExpectedLaterEncodingBase64, tagNumExpectedLaterEncodingBase16:
 			// If conversion for interoperability with text encodings is not configured,
 			// treat tags 21-23 as unregistered tags.
-			if d.dm.byteStringToString == ByteStringToStringAllowedWithExpectedLaterEncoding || d.dm.byteStringExpectedFormat != ByteStringExpectedFormatNone {
+			if d.dm.byteStringTextConversionEnabled() {
 				return d.parseToValueWithExpectedLaterEncodingTag(v, tInfo, tagNum)
 			}
 		}
@@ -1860,9 +1787,25 @@ func (d *decoder) parseToTag(v reflect.Value) error {
 	return nil
 }
 
-// parseToTime decodes the current data item as a time.Time. The bool return value is false if and
+func (d *decoder) parseToTime(v reflect.Value) error {
+	if d.nextCBORNil() {
+		// Decoding CBOR null and undefined to time.Time is no-op.
+		d.skip()
+		return nil
+	}
+	tm, ok, err := d.parseTime()
+	if err != nil {
+		return err
+	}
+	if ok {
+		*v.Addr().Interface().(*time.Time) = tm
+	}
+	return nil
+}
+
+// parseTime decodes the current data item as a time.Time. The bool return value is false if and
 // only if the destination value should remain unmodified.
-func (d *decoder) parseToTime() (time.Time, bool, error) {
+func (d *decoder) parseTime() (time.Time, bool, error) {
 	// Verify that tag number or absence of tag number is acceptable to specified timeTag.
 	if t := d.nextCBORType(); t == cborTypeTag {
 		if d.dm.timeTag == DecTagIgnored {
@@ -1983,6 +1926,41 @@ func (d *decoder) parseToTime() (time.Time, bool, error) {
 	default:
 		d.skip()
 		return time.Time{}, false, &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
+	}
+}
+
+// parseBignumToValue decodes bignum (tag 2 and 3 content) to v.
+// Tag 2 bignum can be decoded to uint, int, float, slice, array, or big.Int.
+// Tag 3 bignum can be decoded to int, float, slice, array, or big.Int.
+func (d *decoder) parseBignumToValue(v reflect.Value, tInfo *typeInfo, tagNum uint64) error {
+	b, copied := d.parseByteString()
+
+	bi := new(big.Int)
+	if tagNum == tagNumUnsignedBignum {
+		bi = bi.SetBytes(b)
+	} else {
+		bi = setNegBigIntFromBytes(bi, b)
+	}
+
+	if tInfo.nonPtrType == typeBigInt {
+		*v.Addr().Interface().(*big.Int) = *bi
+		return nil
+	}
+
+	t := cborTypeTag
+	if tInfo.nonPtrKind == reflect.Slice || tInfo.nonPtrKind == reflect.Array {
+		return fillByteString(t, b, !copied, v, tInfo, ByteStringToStringForbidden, d.dm.binaryUnmarshaler, d.dm.textUnmarshaler)
+	}
+	if bi.IsUint64() {
+		return fillPositiveInt(t, bi.Uint64(), v)
+	}
+	if bi.IsInt64() {
+		return fillNegativeInt(t, bi.Int64(), v)
+	}
+	return &UnmarshalTypeError{
+		CBORType: t.String(),
+		GoType:   tInfo.nonPtrType.String(),
+		errorMsg: bi.String() + " overflows " + v.Type().String(),
 	}
 }
 
@@ -2107,16 +2085,9 @@ func (d *decoder) parseToJSONUnmarshaler(v reflect.Value) error {
 // parse parses CBOR data and returns value in default Go type.
 // It assumes data is well-formed, and does not perform bounds checking.
 func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyclo
-	// Strip self-described CBOR tag number.
-	if skipSelfDescribedTag {
-		for d.nextCBORType() == cborTypeTag {
-			off := d.off
-			_, _, tagNum := d.readHead()
-			if tagNum != tagNumSelfDescribedCBOR {
-				d.off = off
-				break
-			}
-		}
+	if skipSelfDescribedTag && d.nextCBORType() == cborTypeTag {
+		// Strip self-described CBOR tag number.
+		d.skipSelfDescribedTags()
 	}
 
 	// Check validity of supported built-in tags.
@@ -2153,10 +2124,7 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 		case IntDecConvertSignedOrBigInt:
 			if val > math.MaxInt64 {
 				bi := new(big.Int).SetUint64(val)
-				if d.dm.bigIntDec == BigIntDecodePointer {
-					return bi, nil
-				}
-				return *bi, nil
+				return bigIntToAny(bi, d.dm.bigIntDec), nil
 			}
 
 			return int64(val), nil
@@ -2170,9 +2138,7 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 
 		if val > math.MaxInt64 {
 			// CBOR negative integer value overflows Go int64, use big.Int instead.
-			bi := new(big.Int).SetUint64(val)
-			bi.Add(bi, big.NewInt(1))
-			bi.Neg(bi)
+			bi := setNegBigIntFromUint64(new(big.Int), val)
 
 			if d.dm.intDec == IntDecConvertSignedOrFail {
 				return nil, &UnmarshalTypeError{
@@ -2182,10 +2148,7 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 				}
 			}
 
-			if d.dm.bigIntDec == BigIntDecodePointer {
-				return bi, nil
-			}
-			return *bi, nil
+			return bigIntToAny(bi, d.dm.bigIntDec), nil
 		}
 
 		nValue := int64(-1) ^ int64(val)
@@ -2198,8 +2161,7 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 			effectiveByteStringType = typeByteSlice
 		}
 
-		if d.dm.byteStringToString == ByteStringToStringAllowedWithExpectedLaterEncoding ||
-			d.dm.byteStringExpectedFormat != ByteStringExpectedFormatNone {
+		if d.dm.byteStringTextConversionEnabled() {
 			cb, converted, err := d.applyByteStringTextConversion(b, effectiveByteStringType)
 			if err != nil {
 				return nil, err
@@ -2250,7 +2212,7 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 		switch tagNum {
 		case tagNumRFC3339Time, tagNumEpochTime:
 			d.off = tagOff
-			tm, _, err := d.parseToTime()
+			tm, _, err := d.parseTime()
 			if err != nil {
 				return nil, err
 			}
@@ -2292,28 +2254,17 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 		case tagNumUnsignedBignum:
 			b, _ := d.parseByteString()
 			bi := new(big.Int).SetBytes(b)
-
-			if d.dm.bigIntDec == BigIntDecodePointer {
-				return bi, nil
-			}
-			return *bi, nil
+			return bigIntToAny(bi, d.dm.bigIntDec), nil
 
 		case tagNumNegativeBignum:
 			b, _ := d.parseByteString()
-			bi := new(big.Int).SetBytes(b)
-			bi.Add(bi, big.NewInt(1))
-			bi.Neg(bi)
-
-			if d.dm.bigIntDec == BigIntDecodePointer {
-				return bi, nil
-			}
-			return *bi, nil
+			bi := setNegBigIntFromBytes(new(big.Int), b)
+			return bigIntToAny(bi, d.dm.bigIntDec), nil
 
 		case tagNumExpectedLaterEncodingBase64URL, tagNumExpectedLaterEncodingBase64, tagNumExpectedLaterEncodingBase16:
 			// If conversion for interoperability with text encodings is not configured,
 			// treat tags 21-23 as unregistered tags.
-			if d.dm.byteStringToString == ByteStringToStringAllowedWithExpectedLaterEncoding ||
-				d.dm.byteStringExpectedFormat != ByteStringExpectedFormatNone {
+			if d.dm.byteStringTextConversionEnabled() {
 				return d.parseWithExpectedLaterEncodingTag(tagNum)
 			}
 		}
@@ -3262,6 +3213,75 @@ func (d *decoder) nextCBORType() cborType {
 
 func (d *decoder) nextCBORNil() bool {
 	return d.data[d.off] == 0xf6 || d.data[d.off] == 0xf7
+}
+
+const (
+	selfDescribedTagNumUint16 = "\xd9\xd9\xf7"
+	selfDescribedTagNumUint32 = "\xda\x00\x00\xd9\xf7"
+	selfDescribedTagNumUint64 = "\xdb\x00\x00\x00\x00\x00\x00\xd9\xf7"
+)
+
+func (d *decoder) skipSelfDescribedTags() {
+	// NOTE: this function is written to be inlinable.
+	for {
+		switch d.data[d.off] {
+		case selfDescribedTagNumUint16[0]:
+			if selfDescribedTagNumUint16 == string(d.data[d.off:d.off+len(selfDescribedTagNumUint16)]) {
+				d.off += len(selfDescribedTagNumUint16)
+				continue
+			}
+		case selfDescribedTagNumUint32[0]:
+			if selfDescribedTagNumUint32 == string(d.data[d.off:d.off+len(selfDescribedTagNumUint32)]) {
+				d.off += len(selfDescribedTagNumUint32)
+				continue
+			}
+		case selfDescribedTagNumUint64[0]:
+			if selfDescribedTagNumUint64 == string(d.data[d.off:d.off+len(selfDescribedTagNumUint64)]) {
+				d.off += len(selfDescribedTagNumUint64)
+				continue
+			}
+		}
+		break
+	}
+}
+
+// resolveDestination finds the value to decode into by following pointers and non-empty interfaces.
+func resolveDestination(
+	v reflect.Value,
+	tInfo *typeInfo,
+	nextCBORType cborType,
+) (_ reflect.Value, _ *typeInfo, resolved bool, _ error) {
+	for v.Kind() == reflect.Pointer || tInfo.spclType == specialTypeIface {
+		if v.Kind() == reflect.Pointer {
+			// Create new value for the pointer v to point to.
+			if v.IsNil() {
+				if !v.CanSet() {
+					return reflect.Value{}, nil, false, errors.New("cbor: cannot set new value for " + v.Type().String())
+				}
+				v.Set(reflect.New(v.Type().Elem()))
+			}
+			v = v.Elem()
+		} else if !v.IsNil() {
+			// Decode into the value in the interface only if the value is a non-nil pointer.
+			// Any other value in the interface is unaddressable and can't be decoded into.
+			e := v.Elem()
+			if e.Kind() != reflect.Pointer || e.IsNil() {
+				return reflect.Value{}, nil, false, &UnmarshalTypeError{
+					CBORType: nextCBORType.String(),
+					GoType:   tInfo.nonPtrType.String(),
+				}
+			}
+
+			// Use value type
+			v = e
+			tInfo = getTypeInfo(v.Type())
+		} else {
+			// v is a nil non-empty interface and can't be resolved by itself.
+			return v, tInfo, false, nil
+		}
+	}
+
+	return v, tInfo, true, nil
 }
 
 type jsonUnmarshaler interface{ UnmarshalJSON([]byte) error }

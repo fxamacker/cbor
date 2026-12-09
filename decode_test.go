@@ -6489,89 +6489,101 @@ func TestStreamExtraErrorCondUnknownField(t *testing.T) {
 }
 
 // TestUnmarshalTagNum55799 is identical to TestUnmarshal,
-// except that CBOR test data is prefixed with tag number 55799 (0xd9d9f7).
+// except that CBOR test data is prefixed with tag number 55799.
 func TestUnmarshalTagNum55799(t *testing.T) {
-	tagNum55799 := mustHexDecode("d9d9f7")
+	tagNums55799 := [][]byte{
+		mustHexDecode("d9d9f7"),
+		mustHexDecode("da0000d9f7"),
+		mustHexDecode("db000000000000d9f7"),
+	}
 
 	for _, tc := range unmarshalTestCases {
-		t.Run(fmt.Sprintf("0x%x", tc.data), func(t *testing.T) {
-			// Prefix tag number 55799 to CBOR test data
-			data := make([]byte, len(tc.data)+6)
-			copy(data, tagNum55799)
-			copy(data[3:], tagNum55799)
-			copy(data[6:], tc.data)
+		for _, tagNum55799 := range tagNums55799 {
+			t.Run(fmt.Sprintf("0x%x with tag number 0x%x", tc.data, tagNum55799), func(t *testing.T) {
+				// Prefix tag number 55799 to CBOR test data
+				var data []byte
+				data = append(data, tagNum55799...)
+				data = append(data, tagNum55799...)
+				data = append(data, tc.data...)
 
-			// Test unmarshaling CBOR into a value of type any.
-			var v any
-			err := unmarshal(t, data, &v)
-			checkUnmarshalFunc(t, "Unmarshal", v, err, tc.wantInterfaceValue, nonFloatEqual)
+				// Test unmarshaling CBOR into a value of type any.
+				var v any
+				err := unmarshal(t, data, &v)
+				checkUnmarshalFunc(t, "Unmarshal", v, err, tc.wantInterfaceValue, nonFloatEqual)
 
-			// Test unmarshaling CBOR into RawMessage.
-			var r RawMessage
-			err = unmarshal(t, data, &r)
-			checkUnmarshal(t, "Unmarshal", r, err, RawMessage(tc.data))
+				// Test unmarshaling CBOR into RawMessage.
+				var r RawMessage
+				err = unmarshal(t, data, &r)
+				checkUnmarshal(t, "Unmarshal", r, err, RawMessage(tc.data))
 
-			// Test unmarshaling CBOR into compatible data types.
-			for _, value := range tc.wantValues {
-				t.Run(fmt.Sprintf("%T", value), func(t *testing.T) {
-					v := reflect.New(reflect.TypeOf(value))
+				// Test unmarshaling CBOR into compatible data types.
+				for _, value := range tc.wantValues {
+					t.Run(fmt.Sprintf("%T", value), func(t *testing.T) {
+						v := reflect.New(reflect.TypeOf(value))
+						vPtr := v.Interface()
+						err := unmarshal(t, data, vPtr)
+						checkUnmarshalFunc(t, "Unmarshal", v.Elem().Interface(), err, value, nonFloatEqual)
+					})
+				}
+
+				// Test unmarshaling CBOR into incompatible data types.
+				for _, typ := range tc.wrongTypes {
+					v := reflect.New(typ)
 					vPtr := v.Interface()
 					err := unmarshal(t, data, vPtr)
-					checkUnmarshalFunc(t, "Unmarshal", v.Elem().Interface(), err, value, nonFloatEqual)
-				})
-			}
-
-			// Test unmarshaling CBOR into incompatible data types.
-			for _, typ := range tc.wrongTypes {
-				v := reflect.New(typ)
-				vPtr := v.Interface()
-				err := unmarshal(t, data, vPtr)
-				checkError[*UnmarshalTypeError](t, "Unmarshal", err, "")
-			}
-		})
+					checkError[*UnmarshalTypeError](t, "Unmarshal", err, "")
+				}
+			})
+		}
 	}
 }
 
 // TestUnmarshalFloatWithTagNum55799 is identical to TestUnmarshalFloat,
-// except that CBOR test data is prefixed with tag number 55799 (0xd9d9f7).
+// except that CBOR test data is prefixed with tag number 55799.
 func TestUnmarshalFloatWithTagNum55799(t *testing.T) {
-	tagNum55799 := mustHexDecode("d9d9f7")
+	tagNums55799 := [][]byte{
+		mustHexDecode("d9d9f7"),
+		mustHexDecode("da0000d9f7"),
+		mustHexDecode("db000000000000d9f7"),
+	}
 
 	for _, tc := range unmarshalFloatTestCases {
-		t.Run(fmt.Sprintf("0x%x", tc.data), func(t *testing.T) {
-			// Prefix tag number 55799 to CBOR test data
-			data := make([]byte, len(tc.data)+3)
-			copy(data, tagNum55799)
-			copy(data[3:], tc.data)
+		for _, tagNum55799 := range tagNums55799 {
+			t.Run(fmt.Sprintf("0x%x with tag number 0x%x", tc.data, tagNum55799), func(t *testing.T) {
+				// Prefix tag number 55799 to CBOR test data
+				var data []byte
+				data = append(data, tagNum55799...)
+				data = append(data, tc.data...)
 
-			// Test unmarshaling CBOR into a value of type any.
-			var v any
-			err := unmarshal(t, data, &v)
-			checkUnmarshalFunc(t, "Unmarshal", v, err, tc.wantInterfaceValue, floatEqual(tc.equalityThreshold))
+				// Test unmarshaling CBOR into a value of type any.
+				var v any
+				err := unmarshal(t, data, &v)
+				checkUnmarshalFunc(t, "Unmarshal", v, err, tc.wantInterfaceValue, floatEqual(tc.equalityThreshold))
 
-			// Test unmarshaling CBOR into RawMessage.
-			var r RawMessage
-			err = unmarshal(t, data, &r)
-			checkUnmarshal(t, "Unmarshal", r, err, RawMessage(tc.data))
+				// Test unmarshaling CBOR into RawMessage.
+				var r RawMessage
+				err = unmarshal(t, data, &r)
+				checkUnmarshal(t, "Unmarshal", r, err, RawMessage(tc.data))
 
-			// Test unmarshaling CBOR into compatible data types.
-			for _, value := range tc.wantValues {
-				t.Run(fmt.Sprintf("%T", value), func(t *testing.T) {
-					v := reflect.New(reflect.TypeOf(value))
+				// Test unmarshaling CBOR into compatible data types.
+				for _, value := range tc.wantValues {
+					t.Run(fmt.Sprintf("%T", value), func(t *testing.T) {
+						v := reflect.New(reflect.TypeOf(value))
+						vPtr := v.Interface()
+						err := unmarshal(t, data, vPtr)
+						checkUnmarshalFunc(t, "Unmarshal", v.Elem().Interface(), err, value, floatEqual(tc.equalityThreshold))
+					})
+				}
+
+				// Test unmarshaling CBOR into incompatible data types.
+				for _, typ := range unmarshalFloatWrongTypes {
+					v := reflect.New(typ)
 					vPtr := v.Interface()
 					err := unmarshal(t, data, vPtr)
-					checkUnmarshalFunc(t, "Unmarshal", v.Elem().Interface(), err, value, floatEqual(tc.equalityThreshold))
-				})
-			}
-
-			// Test unmarshaling CBOR into incompatible data types.
-			for _, typ := range unmarshalFloatWrongTypes {
-				v := reflect.New(typ)
-				vPtr := v.Interface()
-				err := unmarshal(t, data, vPtr)
-				checkError[*UnmarshalTypeError](t, "Unmarshal", err, "")
-			}
-		})
+					checkError[*UnmarshalTypeError](t, "Unmarshal", err, "")
+				}
+			})
+		}
 	}
 }
 

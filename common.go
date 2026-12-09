@@ -6,6 +6,7 @@ package cbor
 import (
 	"fmt"
 	"io"
+	"math/big"
 	"strconv"
 )
 
@@ -195,4 +196,27 @@ type Transcoder interface {
 	// Transcode reads the data item in its source format from a Reader and writes a
 	// corresponding representation in its destination format to a Writer.
 	Transcode(dst io.Writer, src io.Reader) error
+}
+
+var bigInt1 = big.NewInt(1)
+
+func setNegBigIntFromUint64(bi *big.Int, x uint64) *big.Int {
+	bi = bi.SetUint64(x)
+	bi.Add(bi, bigInt1)
+	bi.Neg(bi)
+	return bi
+}
+
+func setNegBigIntFromBytes(bi *big.Int, b []byte) *big.Int {
+	bi = bi.SetBytes(b)
+	bi.Add(bi, bigInt1)
+	bi.Neg(bi)
+	return bi
+}
+
+func bigIntToAny(bi *big.Int, mode BigIntDecMode) any {
+	if mode == BigIntDecodePointer {
+		return bi
+	}
+	return *bi
 }
