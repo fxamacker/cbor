@@ -47,36 +47,8 @@ func (t *RawTag) UnmarshalCBOR(data []byte) error {
 		return err
 	}
 
-	return t.unmarshalCBOR(data)
-}
-
-// unmarshalCBOR sets *t with the tag number and the raw tag content copied from data.
-// This function assumes data is well-formed, and does not perform bounds checking.
-// This function is called by Unmarshal().
-func (t *RawTag) unmarshalCBOR(data []byte) error {
-	if t == nil {
-		return errors.New("cbor.RawTag: UnmarshalCBOR on nil pointer")
-	}
-
-	// Decoding CBOR null and undefined to cbor.RawTag is no-op.
-	if len(data) == 1 && (data[0] == 0xf6 || data[0] == 0xf7) {
-		return nil
-	}
-
-	d := decoder{data: data, dm: defaultDecMode}
-
-	// Unmarshal tag number.
-	typ, _, num := d.readHead()
-	if typ != cborTypeTag {
-		return &UnmarshalTypeError{CBORType: typ.String(), GoType: typeRawTag.String()}
-	}
-	t.Number = num
-
-	// Unmarshal tag content.
-	c := d.data[d.off:]
-	t.Content = make([]byte, len(c))
-	copy(t.Content, c)
-	return nil
+	d.reset(data)
+	return d.parseToRawTag(t)
 }
 
 // MarshalCBOR returns CBOR encoding of t.
