@@ -183,13 +183,11 @@ func TestUnmarshalByteStringOnBadData(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Test ByteString.UnmarshalCBOR(data)
 			{
 				var v ByteString
 				err := v.UnmarshalCBOR(tc.data)
 				checkError[error](t, "UnmarshalCBOR", err, tc.wantErrorMsg)
 			}
-			// Test Unmarshal(data, *ByteString), which calls ByteString.unmarshalCBOR() under the hood
 			{
 				var v ByteString
 				err := unmarshal(t, tc.data, &v)

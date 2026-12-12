@@ -32,13 +32,15 @@ type specialType int
 
 const (
 	specialTypeNone specialType = iota
-	specialTypeUnmarshalerIface
-	specialTypeUnexportedUnmarshalerIface
-	specialTypeEmptyIface
-	specialTypeIface
+	specialTypeUnmarshaler
+	specialTypeEmptyInterface
+	specialTypeInterface
 	specialTypeTag
 	specialTypeTime
-	specialTypeJSONUnmarshalerIface
+	specialTypeByteString
+	specialTypeSimpleValue
+	specialTypeRawTag
+	specialTypeJSONUnmarshaler
 )
 
 type typeInfo struct {
@@ -48,7 +50,7 @@ type typeInfo struct {
 	kind                       reflect.Kind
 	nonPtrType                 reflect.Type
 	nonPtrKind                 reflect.Kind
-	spclType                   specialType
+	specialType                specialType
 	implBinaryUnmarshaler      bool
 	implTextUnmarshaler        bool
 	elemIsUint8                bool
@@ -77,20 +79,24 @@ func newTypeInfo(t reflect.Type, newTypeInfos map[reflect.Type]*typeInfo) *typeI
 
 	if k == reflect.Interface {
 		if t.NumMethod() == 0 {
-			tInfo.spclType = specialTypeEmptyIface
+			tInfo.specialType = specialTypeEmptyInterface
 		} else {
-			tInfo.spclType = specialTypeIface
+			tInfo.specialType = specialTypeInterface
 		}
 	} else if t == typeTag {
-		tInfo.spclType = specialTypeTag
+		tInfo.specialType = specialTypeTag
 	} else if t == typeTime {
-		tInfo.spclType = specialTypeTime
-	} else if reflect.PointerTo(t).Implements(typeUnexportedUnmarshaler) {
-		tInfo.spclType = specialTypeUnexportedUnmarshalerIface
+		tInfo.specialType = specialTypeTime
+	} else if t == typeByteString {
+		tInfo.specialType = specialTypeByteString
+	} else if t == typeSimpleValue {
+		tInfo.specialType = specialTypeSimpleValue
+	} else if t == typeRawTag {
+		tInfo.specialType = specialTypeRawTag
 	} else if reflect.PointerTo(t).Implements(typeUnmarshaler) {
-		tInfo.spclType = specialTypeUnmarshalerIface
+		tInfo.specialType = specialTypeUnmarshaler
 	} else if reflect.PointerTo(t).Implements(typeJSONUnmarshaler) {
-		tInfo.spclType = specialTypeJSONUnmarshalerIface
+		tInfo.specialType = specialTypeJSONUnmarshaler
 	}
 
 	tInfo.implBinaryUnmarshaler = reflect.PointerTo(t).Implements(typeBinaryUnmarshaler)

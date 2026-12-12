@@ -68,31 +68,6 @@ func (sv *SimpleValue) UnmarshalCBOR(data []byte) error {
 		return err
 	}
 
-	return sv.unmarshalCBOR(data)
-}
-
-// unmarshalCBOR decodes CBOR simple value (major type 7) to SimpleValue.
-// This function assumes data is well-formed, and does not perform bounds checking.
-// This function is called by Unmarshal().
-func (sv *SimpleValue) unmarshalCBOR(data []byte) error {
-	if sv == nil {
-		return errors.New("cbor.SimpleValue: UnmarshalCBOR on nil pointer")
-	}
-
-	d := decoder{data: data, dm: defaultDecMode}
-
-	typ, ai, val := d.readHead()
-
-	if typ != cborTypePrimitives {
-		return &UnmarshalTypeError{CBORType: typ.String(), GoType: "SimpleValue"}
-	}
-	if ai > additionalInformationWith1ByteArgument {
-		return &UnmarshalTypeError{CBORType: typ.String(), GoType: "SimpleValue", errorMsg: "not simple values"}
-	}
-
-	// It is safe to cast val to uint8 here because
-	// - data is already verified to be well-formed CBOR simple value and
-	// - val is <= math.MaxUint8.
-	*sv = SimpleValue(val) //nolint:gosec
-	return nil
+	d.reset(data)
+	return d.parseToSimpleValue(sv)
 }

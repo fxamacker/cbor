@@ -1344,7 +1344,7 @@ func TestEncodeTag(t *testing.T) {
 	checkMarshal(t, "em.Marshal", b, err, bytewiseSortedCborData)
 }
 
-func TestDecodeTagToEmptyIface(t *testing.T) {
+func TestDecodeTagToEmptyInterface(t *testing.T) {
 	type myBool bool
 	type myUint uint
 
@@ -1403,7 +1403,7 @@ func TestDecodeTagToEmptyIface(t *testing.T) {
 	}
 }
 
-func TestDecodeRegisteredTagToEmptyIfaceError(t *testing.T) {
+func TestDecodeRegisteredTagToEmptyInterfaceError(t *testing.T) {
 	type myInt int
 
 	typeMyInt := reflect.TypeFor[myInt]()
@@ -2006,7 +2006,6 @@ func TestUnmarshalRawTagOnBadData(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Test RawTag.UnmarshalCBOR(data)
 			{
 				var v RawTag
 
@@ -2016,7 +2015,6 @@ func TestUnmarshalRawTagOnBadData(t *testing.T) {
 					t.Errorf("v.UnmarshalCBOR(0x%x): got %q, want prefix %q", tc.data, err.Error(), tc.wantErrorMsg)
 				}
 			}
-			// Test Unmarshal(data, *RawTag), which calls RawTag.unmarshalCBOR() under the hood
 			{
 				var v RawTag
 				err := unmarshal(t, tc.data, &v)

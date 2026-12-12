@@ -15,6 +15,7 @@ import (
 	"math"
 	"math/big"
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -157,10 +158,6 @@ func Wellformed(data []byte) error {
 // must copy the CBOR data if it needs to use it after returning.
 type Unmarshaler interface {
 	UnmarshalCBOR([]byte) error
-}
-
-type unmarshaler interface {
-	unmarshalCBOR([]byte) error
 }
 
 // InvalidUnmarshalError describes an invalid argument passed to Unmarshal.
@@ -1525,7 +1522,7 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 
 	// Find the value to decode into by following pointers and non-empty interfaces.
 	// At this point, CBOR value is not nil/undefined if v is a pointer or interface.
-	if v.Kind() == reflect.Pointer || tInfo.spclType == specialTypeIface {
+	if v.Kind() == reflect.Pointer || tInfo.specialType == specialTypeInterface {
 		var resolved bool
 		var err error
 		v, tInfo, resolved, err = resolveDestination(v, tInfo, d.nextCBORType())
@@ -1558,9 +1555,9 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 		}
 	}
 
-	if tInfo.spclType != specialTypeNone {
-		switch tInfo.spclType {
-		case specialTypeEmptyIface:
+	if tInfo.specialType != specialTypeNone {
+		switch tInfo.specialType {
+		case specialTypeEmptyInterface:
 			iv, err := d.parse(false) // Skipped self-described CBOR tag number already.
 			if iv != nil {
 				v.Set(reflect.ValueOf(iv))
@@ -1568,12 +1565,21 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 			return err
 
 		case specialTypeTag:
-			return d.parseToTag(v)
+			return d.parseToTag(v.Addr().Interface().(*Tag))
 
 		case specialTypeTime:
-			return d.parseToTime(v)
+			return d.parseToTime(v.Addr().Interface().(*time.Time))
 
-		case specialTypeUnmarshalerIface:
+		case specialTypeByteString:
+			return d.parseToByteString(v.Addr().Interface().(*ByteString))
+
+		case specialTypeSimpleValue:
+			return d.parseToSimpleValue(v.Addr().Interface().(*SimpleValue))
+
+		case specialTypeRawTag:
+			return d.parseToRawTag(v.Addr().Interface().(*RawTag))
+
+		case specialTypeUnmarshaler:
 			if tagItem := d.dm.getRegisteredTagItem(tInfo.nonPtrType); tagItem != nil {
 				_, unmatchedLaterEncodingTagPrefix, _, err := d.checkNextCBORDataForRegisteredItem(tagItem, tInfo)
 				if err != nil {
@@ -1588,10 +1594,7 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 			}
 			return d.parseToUnmarshaler(v)
 
-		case specialTypeUnexportedUnmarshalerIface:
-			return d.parseToUnexportedUnmarshaler(v)
-
-		case specialTypeJSONUnmarshalerIface:
+		case specialTypeJSONUnmarshaler:
 			// This special type implies that the type does not also implement
 			// cbor.Umarshaler.
 			if d.dm.jsonUnmarshalerTranscoder == nil {
@@ -1761,15 +1764,14 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 	return nil
 }
 
-func (d *decoder) parseToTag(v reflect.Value) error {
+func (d *decoder) parseToTag(v *Tag) error {
 	if d.nextCBORNil() {
 		// Decoding CBOR null and undefined to cbor.Tag is no-op.
 		d.skip()
 		return nil
 	}
 
-	t := d.nextCBORType()
-	if t != cborTypeTag {
+	if t := d.nextCBORType(); t != cborTypeTag {
 		d.skip()
 		return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTag.String()}
 	}
@@ -1783,29 +1785,17 @@ func (d *decoder) parseToTag(v reflect.Value) error {
 		return err
 	}
 
-	*v.Addr().Interface().(*Tag) = Tag{num, content}
+	*v = Tag{num, content}
 	return nil
 }
 
-func (d *decoder) parseToTime(v reflect.Value) error {
+func (d *decoder) parseToTime(v *time.Time) error {
 	if d.nextCBORNil() {
 		// Decoding CBOR null and undefined to time.Time is no-op.
 		d.skip()
 		return nil
 	}
-	tm, ok, err := d.parseTime()
-	if err != nil {
-		return err
-	}
-	if ok {
-		*v.Addr().Interface().(*time.Time) = tm
-	}
-	return nil
-}
 
-// parseTime decodes the current data item as a time.Time. The bool return value is false if and
-// only if the destination value should remain unmodified.
-func (d *decoder) parseTime() (time.Time, bool, error) {
 	// Verify that tag number or absence of tag number is acceptable to specified timeTag.
 	if t := d.nextCBORType(); t == cborTypeTag {
 		if d.dm.timeTag == DecTagIgnored {
@@ -1816,20 +1806,20 @@ func (d *decoder) parseTime() (time.Time, bool, error) {
 			}
 			if d.nextCBORNil() {
 				d.skip()
-				return time.Time{}, false, nil
+				return nil
 			}
 		} else {
 			// Read tag number
 			_, _, tagNum := d.readHead()
 			if tagNum != 0 && tagNum != 1 {
-				d.skip()                                                                                                                            // skip tag content
-				return time.Time{}, false, errors.New("cbor: wrong tag number for time.Time, got " + strconv.Itoa(int(tagNum)) + ", expect 0 or 1") //nolint:gosec
+				d.skip()                                                                                                        // skip tag content
+				return errors.New("cbor: wrong tag number for time.Time, got " + strconv.Itoa(int(tagNum)) + ", expect 0 or 1") //nolint:gosec
 			}
 		}
 	} else {
 		if d.dm.timeTag == DecTagRequired {
 			d.skip()
-			return time.Time{}, false, &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String(), errorMsg: "expect CBOR tag value"}
+			return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String(), errorMsg: "expect CBOR tag value"}
 		}
 	}
 
@@ -1837,14 +1827,15 @@ func (d *decoder) parseTime() (time.Time, bool, error) {
 	case cborTypeByteString:
 		if d.dm.byteStringToTime == ByteStringToTimeAllowed {
 			b, _ := d.parseByteString()
-			t, err := time.Parse(time.RFC3339, string(b))
+			tm, err := time.Parse(time.RFC3339, string(b))
 			if err != nil {
-				return time.Time{}, false, fmt.Errorf("cbor: cannot set %q for time.Time: %w", string(b), err)
+				return fmt.Errorf("cbor: cannot set %q for time.Time: %w", string(b), err)
 			}
-			return t, true, nil
+			*v = tm
+			return nil
 		}
 		d.skip()
-		return time.Time{}, false, &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
+		return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
 
 	case cborTypeTextString:
 		s, isSmallText := d.tryParseSmallTextString()
@@ -1852,25 +1843,27 @@ func (d *decoder) parseTime() (time.Time, bool, error) {
 			var err error
 			s, err = d.parseTextString()
 			if err != nil {
-				return time.Time{}, false, err
+				return err
 			}
 		}
-		t, err := time.Parse(time.RFC3339, string(s))
+		tm, err := time.Parse(time.RFC3339, string(s))
 		if err != nil {
-			return time.Time{}, false, errors.New("cbor: cannot set " + string(s) + " for time.Time: " + err.Error())
+			return errors.New("cbor: cannot set " + string(s) + " for time.Time: " + err.Error())
 		}
-		return t, true, nil
+		*v = tm
+		return nil
 
 	case cborTypePositiveInt:
 		_, _, val := d.readHead()
 		if val > math.MaxInt64 {
-			return time.Time{}, false, &UnmarshalTypeError{
+			return &UnmarshalTypeError{
 				CBORType: t.String(),
 				GoType:   typeTime.String(),
 				errorMsg: fmt.Sprintf("%d overflows Go's int64", val),
 			}
 		}
-		return time.Unix(int64(val), 0), true, nil
+		*v = time.Unix(int64(val), 0)
+		return nil
 
 	case cborTypeNegativeInt:
 		_, _, val := d.readHead()
@@ -1878,19 +1871,20 @@ func (d *decoder) parseTime() (time.Time, bool, error) {
 			if val == math.MaxUint64 {
 				// Maximum absolute value representable by negative integer is 2^64,
 				// not 2^64-1, so it overflows uint64.
-				return time.Time{}, false, &UnmarshalTypeError{
+				return &UnmarshalTypeError{
 					CBORType: t.String(),
 					GoType:   typeTime.String(),
 					errorMsg: "-18446744073709551616 overflows Go's int64",
 				}
 			}
-			return time.Time{}, false, &UnmarshalTypeError{
+			return &UnmarshalTypeError{
 				CBORType: t.String(),
 				GoType:   typeTime.String(),
 				errorMsg: fmt.Sprintf("-%d overflows Go's int64", val+1),
 			}
 		}
-		return time.Unix(int64(-1)^int64(val), 0), true, nil
+		*v = time.Unix(int64(-1)^int64(val), 0)
+		return nil
 
 	case cborTypePrimitives:
 		_, ai, val := d.readHead()
@@ -1906,26 +1900,28 @@ func (d *decoder) parseTime() (time.Time, bool, error) {
 			f = math.Float64frombits(val)
 
 		default:
-			return time.Time{}, false, &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
+			return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
 		}
 
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			// https://www.rfc-editor.org/rfc/rfc8949.html#section-3.4.2-6
-			return time.Time{}, true, nil
+			*v = time.Time{}
+			return nil
 		}
 		seconds, fractional := math.Modf(f)
 		if seconds >= math.MaxInt64 || seconds < math.MinInt64 {
-			return time.Time{}, false, &UnmarshalTypeError{
+			return &UnmarshalTypeError{
 				CBORType: t.String(),
 				GoType:   typeTime.String(),
 				errorMsg: fmt.Sprintf("%v overflows Go's int64", f),
 			}
 		}
-		return time.Unix(int64(seconds), int64(fractional*1e9)), true, nil
+		*v = time.Unix(int64(seconds), int64(fractional*1e9))
+		return nil
 
 	default:
 		d.skip()
-		return time.Time{}, false, &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
+		return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
 	}
 }
 
@@ -1984,24 +1980,73 @@ func (d *decoder) parseToUnmarshaler(v reflect.Value) error {
 	return errors.New("cbor: failed to assert " + v.Type().String() + " as cbor.Unmarshaler")
 }
 
-// parseToUnexportedUnmarshaler parses CBOR data to value implementing unmarshaler interface.
-// It assumes data is well-formed, and does not perform bounds checking.
-func (d *decoder) parseToUnexportedUnmarshaler(v reflect.Value) error {
-	if d.nextCBORNil() && v.Kind() == reflect.Pointer && v.IsNil() {
+func (d *decoder) parseToByteString(bs *ByteString) error {
+	// Decoding CBOR null and CBOR undefined to ByteString resets data.
+	// This behavior is similar to decoding CBOR null and CBOR undefined to []byte.
+	if d.nextCBORNil() {
+		*bs = ""
 		d.skip()
 		return nil
 	}
 
-	if v.Kind() != reflect.Pointer && v.CanAddr() {
-		v = v.Addr()
-	}
-	if u, ok := v.Interface().(unmarshaler); ok {
-		start := d.off
+	// Check if CBOR data type is byte string.
+	if typ := d.nextCBORType(); typ != cborTypeByteString {
 		d.skip()
-		return u.unmarshalCBOR(d.data[start:d.off])
+		return &UnmarshalTypeError{CBORType: typ.String(), GoType: typeByteString.String()}
 	}
+
+	b, _ := d.parseByteString()
+	*bs = ByteString(b)
+	return nil
+}
+
+func (d *decoder) parseToSimpleValue(sv *SimpleValue) error {
+	nextByte := d.data[d.off]
+	typ := getType(nextByte)
+	ai := getAdditionalInformation(nextByte)
+
+	// Check if CBOR data type is simple value.
+	if typ != cborTypePrimitives {
+		d.skip()
+		return &UnmarshalTypeError{CBORType: typ.String(), GoType: "SimpleValue"}
+	}
+	if ai > additionalInformationWith1ByteArgument {
+		d.skip()
+		return &UnmarshalTypeError{CBORType: typ.String(), GoType: "SimpleValue", errorMsg: "not simple values"}
+	}
+
+	_, _, val := d.readHead()
+
+	// It is safe to cast val to uint8 here because
+	// - data is already verified to be well-formed CBOR simple value and
+	// - val is <= math.MaxUint8.
+	*sv = SimpleValue(val) //nolint:gosec
+	return nil
+}
+
+func (d *decoder) parseToRawTag(rt *RawTag) error {
+	// Decoding CBOR null and CBOR undefined to cbor.RawTag is no-op.
+	if d.nextCBORNil() {
+		d.skip()
+		return nil
+	}
+
+	// Check if CBOR data type is tag.
+	if typ := d.nextCBORType(); typ != cborTypeTag {
+		d.skip()
+		return &UnmarshalTypeError{CBORType: typ.String(), GoType: typeRawTag.String()}
+	}
+
+	// Unmarshal tag number.
+	_, _, num := d.readHead()
+
+	// Unmarshal raw tag content.
+	contentOff := d.off
 	d.skip()
-	return errors.New("cbor: failed to assert " + v.Type().String() + " as cbor.unmarshaler")
+	c := d.data[contentOff:d.off]
+
+	*rt = RawTag{Number: num, Content: slices.Clone(c)}
+	return nil
 }
 
 // checkNextCBORDataForRegisteredItem checks the next CBOR data item against
@@ -2212,7 +2257,8 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 		switch tagNum {
 		case tagNumRFC3339Time, tagNumEpochTime:
 			d.off = tagOff
-			tm, _, err := d.parseTime()
+			var tm time.Time
+			err := d.parseToTime(&tm)
 			if err != nil {
 				return nil, err
 			}
@@ -3251,7 +3297,7 @@ func resolveDestination(
 	tInfo *typeInfo,
 	nextCBORType cborType,
 ) (_ reflect.Value, _ *typeInfo, resolved bool, _ error) {
-	for v.Kind() == reflect.Pointer || tInfo.spclType == specialTypeIface {
+	for v.Kind() == reflect.Pointer || tInfo.specialType == specialTypeInterface {
 		if v.Kind() == reflect.Pointer {
 			// Create new value for the pointer v to point to.
 			if v.IsNil() {
@@ -3287,16 +3333,15 @@ func resolveDestination(
 type jsonUnmarshaler interface{ UnmarshalJSON([]byte) error }
 
 var (
-	typeTime                  = reflect.TypeFor[time.Time]()
-	typeBigInt                = reflect.TypeFor[big.Int]()
-	typeUnmarshaler           = reflect.TypeFor[Unmarshaler]()
-	typeUnexportedUnmarshaler = reflect.TypeFor[unmarshaler]()
-	typeBinaryUnmarshaler     = reflect.TypeFor[encoding.BinaryUnmarshaler]()
-	typeTextUnmarshaler       = reflect.TypeFor[encoding.TextUnmarshaler]()
-	typeJSONUnmarshaler       = reflect.TypeFor[jsonUnmarshaler]()
-	typeString                = reflect.TypeFor[string]()
-	typeByteSlice             = reflect.TypeFor[[]byte]()
-	typeByte                  = reflect.TypeFor[byte]()
+	typeTime              = reflect.TypeFor[time.Time]()
+	typeBigInt            = reflect.TypeFor[big.Int]()
+	typeUnmarshaler       = reflect.TypeFor[Unmarshaler]()
+	typeBinaryUnmarshaler = reflect.TypeFor[encoding.BinaryUnmarshaler]()
+	typeTextUnmarshaler   = reflect.TypeFor[encoding.TextUnmarshaler]()
+	typeJSONUnmarshaler   = reflect.TypeFor[jsonUnmarshaler]()
+	typeString            = reflect.TypeFor[string]()
+	typeByteSlice         = reflect.TypeFor[[]byte]()
+	typeByte              = reflect.TypeFor[byte]()
 )
 
 func fillNil(_ cborType, v reflect.Value) error {

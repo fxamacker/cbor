@@ -143,7 +143,6 @@ func TestUnmarshalSimpleValueOnBadData(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Test SimpleValue.UnmarshalCBOR(data)
 			{
 				var v SimpleValue
 
@@ -153,7 +152,6 @@ func TestUnmarshalSimpleValueOnBadData(t *testing.T) {
 					t.Errorf("v.UnmarshalCBOR(0x%x): got %q, want prefix %q", tc.data, err.Error(), tc.wantErrorMsg)
 				}
 			}
-			// Test Unmarshal(data, *SimpleValue), which calls SimpleValue.unmarshalCBOR() under the hood
 			{
 				var v SimpleValue
 
