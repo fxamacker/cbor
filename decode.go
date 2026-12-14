@@ -1522,7 +1522,7 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 
 	// Find the value to decode into by following pointers and non-empty interfaces.
 	// At this point, CBOR value is not nil/undefined if v is a pointer or interface.
-	if v.Kind() == reflect.Pointer || tInfo.specialType == specialTypeInterface {
+	if v.Kind() == reflect.Pointer || tInfo.nonPtrTypeIsNonEmptyInterface {
 		var resolved bool
 		var err error
 		v, tInfo, resolved, err = resolveDestination(v, tInfo, d.nextCBORType())
@@ -1578,63 +1578,43 @@ func (d *decoder) parseToValue(v reflect.Value, tInfo *typeInfo) error { //nolin
 
 		case specialTypeRawTag:
 			return d.parseToRawTag(v.Addr().Interface().(*RawTag))
+		}
+	}
 
-		case specialTypeUnmarshaler:
-			if tagItem := d.dm.getRegisteredTagItem(tInfo.nonPtrType); tagItem != nil {
-				_, unmatchedLaterEncodingTagPrefix, _, err := d.checkNextCBORDataForRegisteredItem(tagItem, tInfo)
-				if err != nil {
-					d.skip() // Skip next data item
-					return err
-				}
-				if unmatchedLaterEncodingTagPrefix {
-					// Data item is enclosed in tag number 21-23, which is
-					// handled by the tag case below.
-					break
-				}
-			}
+	// Check registered tag number
+	var isTag, unmatchedLaterEncodingTagPrefix bool
+	var tagContentOff int
+	if tagItem := d.dm.getRegisteredTagItem(tInfo.nonPtrType); tagItem != nil {
+		var err error
+		isTag, unmatchedLaterEncodingTagPrefix, tagContentOff, err = d.checkNextCBORDataForRegisteredItem(tagItem, tInfo)
+		if err != nil {
+			d.skip() // Skip next data item
+			return err
+		}
+	}
+
+	if tInfo.implCBORUnmarshaler {
+		if !unmatchedLaterEncodingTagPrefix {
 			return d.parseToUnmarshaler(v)
-
-		case specialTypeJSONUnmarshaler:
-			// This special type implies that the type does not also implement
-			// cbor.Umarshaler.
-			if d.dm.jsonUnmarshalerTranscoder == nil {
-				break
-			}
-			if tagItem := d.dm.getRegisteredTagItem(tInfo.nonPtrType); tagItem != nil {
-				isTag, unmatchedLaterEncodingTagPrefix, tagContentOff, err := d.checkNextCBORDataForRegisteredItem(tagItem, tInfo)
-				if err != nil {
-					d.skip() // Skip next data item
-					return err
-				}
-				if unmatchedLaterEncodingTagPrefix {
-					// Data item is enclosed in tag number 21-23, which is
-					// handled by the tag case below.
-					break
-				}
-				if isTag {
-					// Skip exact matched tag numbers for the registered type
-					d.off = tagContentOff
-				}
+		}
+	} else if tInfo.implJSONUnmarshaler {
+		if d.dm.jsonUnmarshalerTranscoder != nil && !unmatchedLaterEncodingTagPrefix {
+			if isTag {
+				// Skip exact matched tag numbers for the registered type
+				d.off = tagContentOff
 			}
 			return d.parseToJSONUnmarshaler(v)
 		}
 	}
 
-	// Check registered tag number
-	if tagItem := d.dm.getRegisteredTagItem(tInfo.nonPtrType); tagItem != nil {
-		isTag, unmatchedLaterEncodingTagPrefix, tagContentOff, err := d.checkNextCBORDataForRegisteredItem(tagItem, tInfo)
-		if err != nil {
-			d.skip() // Skip next data item
-			return err
-		}
-		if isTag && !unmatchedLaterEncodingTagPrefix {
-			// Skip exact matched tag numbers for the registered type
-			d.off = tagContentOff
-		}
-		// Tag numbers 21-23 can enclose any data item, including registered tags.
-		// The tag case below handles them, then the registered tag is checked
-		// again on the remaining tags.
+	if isTag && !unmatchedLaterEncodingTagPrefix {
+		// Skip exact matched tag numbers for the registered type
+		d.off = tagContentOff
 	}
+
+	// Tag numbers 21-23 can enclose any data item, including registered tags.
+	// The tag case below handles them, then the registered tag is checked
+	// again on the remaining tags.
 
 	t := d.nextCBORType()
 
@@ -3297,7 +3277,7 @@ func resolveDestination(
 	tInfo *typeInfo,
 	nextCBORType cborType,
 ) (_ reflect.Value, _ *typeInfo, resolved bool, _ error) {
-	for v.Kind() == reflect.Pointer || tInfo.specialType == specialTypeInterface {
+	for v.Kind() == reflect.Pointer || tInfo.nonPtrTypeIsNonEmptyInterface {
 		if v.Kind() == reflect.Pointer {
 			// Create new value for the pointer v to point to.
 			if v.IsNil() {
