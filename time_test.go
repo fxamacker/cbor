@@ -496,14 +496,14 @@ func TestDecTimeTagOption(t *testing.T) {
 			cborRFC3339Time: mustHexDecode("c8c974323031332d30332d32315432303a30343a30305a"),
 			cborUnixTime:    mustHexDecode("c8c91a514b67b0"),
 			dm:              dmTimeTagOptional,
-			wantErrorMsg:    "cbor: wrong tag number for time.Time, got 8, expect 0 or 1",
+			wantErrorMsg:    "cbor: wrong tag number for time.Time, got 8, expect 0, 1 or 1001",
 		},
 		{
 			name:            "mis-tagged data with DecTagRequired option",
 			cborRFC3339Time: mustHexDecode("c8c974323031332d30332d32315432303a30343a30305a"),
 			cborUnixTime:    mustHexDecode("c8c91a514b67b0"),
 			dm:              dmTimeTagRequired,
-			wantErrorMsg:    "cbor: wrong tag number for time.Time, got 8, expect 0 or 1",
+			wantErrorMsg:    "cbor: wrong tag number for time.Time, got 8, expect 0, 1 or 1001",
 		},
 	}
 	for _, tc := range testCases {
@@ -668,13 +668,16 @@ func TestParseToTimeConsumeDataOnError(t *testing.T) {
 		name string
 		b    []byte
 	}{
-		{name: "byte string", b: mustHexDecode("4101")},                           // h'01'
-		{name: "indefinite-length byte string", b: mustHexDecode("5f4101ff")},     // (_ h'01')
-		{name: "array", b: mustHexDecode("8101")},                                 // [1]
-		{name: "indefinite-length array", b: mustHexDecode("9f01ff")},             // [_ 1]
-		{name: "map", b: mustHexDecode("a1616101")},                               // {"a": 1}
-		{name: "indefinite-length map", b: mustHexDecode("bf616101ff")},           // {_ "a": 1}
-		{name: "unregistered tag with map content", b: mustHexDecode("d903e8a0")}, // 1000({})
+		{name: "byte string", b: mustHexDecode("4101")},                                                            // h'01'
+		{name: "indefinite-length byte string", b: mustHexDecode("5f4101ff")},                                      // (_ h'01')
+		{name: "array", b: mustHexDecode("8101")},                                                                  // [1]
+		{name: "indefinite-length array", b: mustHexDecode("9f01ff")},                                              // [_ 1]
+		{name: "map", b: mustHexDecode("a1616101")},                                                                // {"a": 1}
+		{name: "indefinite-length map", b: mustHexDecode("bf616101ff")},                                            // {_ "a": 1}
+		{name: "unregistered tag with map content", b: mustHexDecode("d903e8a0")},                                  // 1000({})
+		{name: "extended time with unsupported key", b: mustHexDecode("d903e9a20482200501a0")},                     // 1001({4: [-1, 5], 1: {}})
+		{name: "indefinite-length extended time with unsupported key", b: mustHexDecode("d903e9bf0482200501a0ff")}, // 1001({_ 4: [-1, 5], 1: {}})
+		{name: "extended time without base time", b: mustHexDecode("d903e9a12801")},                                // 1001({-9: 1})
 	}
 
 	type structWithTime struct {

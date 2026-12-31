@@ -99,7 +99,9 @@ import (
 // string formatted in RFC3339.  To unmarshal a CBOR integer/float into a
 // time.Time value, Unmarshal creates an unix time with integer/float as seconds
 // and fractional seconds since January 1, 1970 UTC. As a special case, Infinite
-// and NaN float values decode to time.Time's zero value.
+// and NaN float values decode to time.Time's zero value.  To unmarshal a CBOR map
+// into a time.Time value, Unmarshal parses the map as extended time specified by
+// RFC 9581.  See DecOptions.TimeTag for details.
 //
 // To unmarshal CBOR null (0xf6) and undefined (0xf7) values into a
 // slice/map/pointer/interface, Unmarshal sets Go value to nil.  Because null is often
@@ -107,7 +109,7 @@ import (
 // into any other Go type has no effect and returns no error.
 //
 // Unmarshal supports CBOR tag 55799 (self-describe CBOR), tag 0 and 1 (time),
-// and tag 2 and 3 (bignum).
+// tag 2 and 3 (bignum), and tag 1001 (extended time) when decoding to time.Time.
 //
 // Unmarshal returns ExtraneousDataError error (without decoding into v)
 // if there are any remaining bytes following the first valid CBOR data item.
@@ -780,27 +782,37 @@ type DecOptions struct {
 	DupMapKey DupMapKeyMode
 
 	// TimeTag specifies whether or not untagged data items, or tags other
-	// than tag 0 and tag 1, can be decoded to time.Time. If tag 0 or tag 1
-	// appears in an input, the type of its content is always validated as
-	// specified in RFC 8949. That behavior is not controlled by this
-	// option. The behavior of the supported modes are:
+	// than tag 0, tag 1, and tag 1001, can be decoded to time.Time. If tag 0
+	// or tag 1 appears in an input, the type of its content is always
+	// validated as specified in RFC 8949. That behavior is not controlled by
+	// this option. The behavior of the supported modes are:
 	//
 	//   DecTagIgnored (default): Untagged text strings and text strings
 	//   enclosed in tags other than 0 and 1 are decoded as though enclosed
 	//   in tag 0. Untagged unsigned integers, negative integers, and
 	//   floating-point numbers (or those enclosed in tags other than 0 and
-	//   1) are decoded as though enclosed in tag 1. Decoding a tag other
-	//   than 0 or 1 enclosing simple values null or undefined into a
-	//   time.Time does not modify the destination value.
+	//   1) are decoded as though enclosed in tag 1. Untagged maps and maps
+	//   enclosed in tags other than 0 and 1 are decoded as though enclosed
+	//   in tag 1001. Decoding a tag other than 0 or 1 enclosing simple values
+	//   null or undefined into a time.Time does not modify the destination
+	//   value.
 	//
 	//   DecTagOptional: Untagged text strings are decoded as though
 	//   enclosed in tag 0. Untagged unsigned integers, negative integers,
 	//   and floating-point numbers are decoded as though enclosed in tag
-	//   1. Tags other than 0 and 1 will produce an error on attempts to
+	//   1. Untagged maps are decoded as though enclosed in tag 1001. Tags
+	//   other than 0, 1, and 1001 will produce an error on attempts to
 	//   decode them into a time.Time.
 	//
-	//   DecTagRequired: Only tags 0 and 1 can be decoded to time.Time. Any
-	//   other input will produce an error.
+	//   DecTagRequired: Only tags 0, 1, and 1001 can be decoded to
+	//   time.Time. Any other input will produce an error.
+	//
+	// Tag 1001 (extended time specified by RFC 9581) is decoded with
+	// 1-nanosecond precision, and finer precision is truncated. The base
+	// time must be an integer or a floating-point number (key 1), and the
+	// timescale must be UTC. Elective information that doesn't affect the
+	// time is ignored, such as time zone hint and clock quality. Critical
+	// information other than UTC timescale produces an error.
 	TimeTag DecTagMode
 
 	// MaxNestedLevels specifies the max nesting depth allowed for a CBOR data item
@@ -1791,9 +1803,15 @@ func (d *decoder) parseToTime(v *time.Time) error {
 		} else {
 			// Read tag number
 			_, _, tagNum := d.readHead()
-			if tagNum != 0 && tagNum != 1 {
-				d.skip()                                                                                                        // skip tag content
-				return errors.New("cbor: wrong tag number for time.Time, got " + strconv.Itoa(int(tagNum)) + ", expect 0 or 1") //nolint:gosec
+			if tagNum != tagNumRFC3339Time && tagNum != tagNumEpochTime && tagNum != tagNumExtendedTime {
+				d.skip()                                                                                                              // skip tag content
+				return errors.New("cbor: wrong tag number for time.Time, got " + strconv.Itoa(int(tagNum)) + ", expect 0, 1 or 1001") //nolint:gosec
+			}
+			// Content types of tag 0 and 1 are already validated by validBuiltinTag.
+			if tagNum == tagNumExtendedTime {
+				if err := d.checkExtendedTimeTagContent(); err != nil {
+					return err
+				}
 			}
 		}
 	} else {
@@ -1843,6 +1861,14 @@ func (d *decoder) parseToTime(v *time.Time) error {
 
 	case cborTypePrimitives:
 		tm, err := d.parseEpochFloat()
+		if err != nil {
+			return err
+		}
+		*v = tm
+		return nil
+
+	case cborTypeMap:
+		tm, err := d.parseExtendedTime()
 		if err != nil {
 			return err
 		}
