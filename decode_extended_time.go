@@ -305,19 +305,23 @@ func (d *decoder) parseExtendedTimeValue(et *extendedTime, key int64) error {
 func (d *decoder) parseExtendedTimeBaseTime(et *extendedTime) error {
 	t := d.nextCBORType()
 
-	var err error
 	switch t {
 	case cborTypePositiveInt, cborTypeNegativeInt:
-		et.seconds, err = d.parseEpochSeconds()
+		_, _, val := d.readHead()
+		seconds, ok := toEpochSeconds(t, val)
+		if !ok {
+			return newEpochSecondsOverflowError(t, val)
+		}
+		et.seconds = seconds
+		return nil
 
 	case cborTypePrimitives:
 		et.baseTimeIsFloat = true
-		et.floatTime, err = d.parseEpochFloat()
+		return d.parseEpochFloat(&et.floatTime)
 
 	default:
-		err = newExtendedTimeError("key 1 is of type " + t.String() + ", expect integer or floating-point number")
+		return newExtendedTimeError("key 1 is of type " + t.String() + ", expect integer or floating-point number")
 	}
-	return err
 }
 
 func (d *decoder) parseExtendedTimeFraction(et *extendedTime, key int64) error {

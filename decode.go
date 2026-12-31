@@ -1833,24 +1833,16 @@ func (d *decoder) parseToTime(v *time.Time) error {
 		return nil
 	}
 
+	// Innermost tag number.  Untagged map is decoded as though enclosed in tag 1001.
+	tagNum := uint64(tagNumExtendedTime)
+
 	// Verify that tag number or absence of tag number is acceptable to specified timeTag.
 	if t := d.nextCBORType(); t == cborTypeTag {
 		if d.dm.timeTag == DecTagIgnored {
 			// Skip all enclosing tags
-			var tagNum uint64
 			for t == cborTypeTag {
 				_, _, tagNum = d.readHead()
 				t = d.nextCBORType()
-			}
-			// The same map can have a different meaning in another tag.  For example,
-			// tag 1002 (duration) content has the same format as tag 1001 content.
-			if t == cborTypeMap && tagNum != tagNumExtendedTime {
-				d.skip()
-				return &UnmarshalTypeError{
-					CBORType: t.String(),
-					GoType:   typeTime.String(),
-					errorMsg: "expect map in CBOR tag 1001, got tag " + strconv.FormatUint(tagNum, 10),
-				}
 			}
 			if d.nextCBORNil() {
 				d.skip()
@@ -1858,7 +1850,7 @@ func (d *decoder) parseToTime(v *time.Time) error {
 			}
 		} else {
 			// Read tag number
-			_, _, tagNum := d.readHead()
+			_, _, tagNum = d.readHead()
 			if tagNum != tagNumRFC3339Time && tagNum != tagNumEpochTime && tagNum != tagNumExtendedTime {
 				d.skip()                                                                                                              // skip tag content
 				return errors.New("cbor: wrong tag number for time.Time, got " + strconv.Itoa(int(tagNum)) + ", expect 0, 1 or 1001") //nolint:gosec
@@ -1908,28 +1900,19 @@ func (d *decoder) parseToTime(v *time.Time) error {
 		return nil
 
 	case cborTypePositiveInt, cborTypeNegativeInt:
-		secs, err := d.parseEpochSeconds()
-		if err != nil {
-			return err
+		_, _, val := d.readHead()
+		secs, ok := toEpochSeconds(t, val)
+		if !ok {
+			return newEpochSecondsOverflowError(t, val)
 		}
 		*v = time.Unix(secs, 0)
 		return nil
 
 	case cborTypePrimitives:
-		tm, err := d.parseEpochFloat()
-		if err != nil {
-			return err
-		}
-		*v = tm
-		return nil
+		return d.parseEpochFloat(v)
 
 	case cborTypeMap:
-		tm, err := d.parseExtendedTime()
-		if err != nil {
-			return err
-		}
-		*v = tm
-		return nil
+		return d.parseMapToTime(v, tagNum)
 
 	default:
 		d.skip()
@@ -1937,46 +1920,67 @@ func (d *decoder) parseToTime(v *time.Time) error {
 	}
 }
 
-// parseEpochSeconds parses a CBOR integer as seconds since the Unix epoch, as specified
-// for CBOR tag 1 content.  It assumes the next data item is a CBOR integer.
-func (d *decoder) parseEpochSeconds() (int64, error) {
-	t, _, val := d.readHead()
-
-	if t == cborTypePositiveInt {
-		if val > math.MaxInt64 {
-			return 0, &UnmarshalTypeError{
-				CBORType: t.String(),
-				GoType:   typeTime.String(),
-				errorMsg: fmt.Sprintf("%d overflows Go's int64", val),
-			}
-		}
-		return int64(val), nil
-	}
-
-	if val > math.MaxInt64 {
-		if val == math.MaxUint64 {
-			// Maximum absolute value representable by negative integer is 2^64,
-			// not 2^64-1, so it overflows uint64.
-			return 0, &UnmarshalTypeError{
-				CBORType: t.String(),
-				GoType:   typeTime.String(),
-				errorMsg: "-18446744073709551616 overflows Go's int64",
-			}
-		}
-		return 0, &UnmarshalTypeError{
-			CBORType: t.String(),
+// parseMapToTime parses a CBOR map directly enclosed in the tag tagNum to v as extended
+// time.  It assumes the next data item is a CBOR map.  It's separate from parseToTime
+// because handling maps there makes decoding other CBOR types to time.Time slower.
+func (d *decoder) parseMapToTime(v *time.Time, tagNum uint64) error {
+	// The same map can have a different meaning in another tag.  For example,
+	// tag 1002 (duration) content has the same format as tag 1001 content.
+	if tagNum != tagNumExtendedTime {
+		d.skip()
+		return &UnmarshalTypeError{
+			CBORType: cborTypeMap.String(),
 			GoType:   typeTime.String(),
-			errorMsg: fmt.Sprintf("-%d overflows Go's int64", val+1),
+			errorMsg: "expect map in CBOR tag 1001, got tag " + strconv.FormatUint(tagNum, 10),
 		}
 	}
-	return int64(-1) ^ int64(val), nil
+	tm, err := d.parseExtendedTime()
+	if err != nil {
+		return err
+	}
+	*v = tm
+	return nil
 }
 
-// parseEpochFloat parses a CBOR floating-point number as seconds since the Unix epoch,
+// toEpochSeconds returns seconds since the Unix epoch from the type and argument of a CBOR
+// integer, as specified for CBOR tag 1 content.  It returns false if the integer overflows
+// int64.  It's separate from newEpochSecondsOverflowError so that it can be inlined.
+func toEpochSeconds(t cborType, val uint64) (int64, bool) {
+	if val > math.MaxInt64 {
+		return 0, false
+	}
+	if t == cborTypeNegativeInt {
+		return int64(-1) ^ int64(val), true
+	}
+	return int64(val), true
+}
+
+// newEpochSecondsOverflowError returns an error for the CBOR integer that toEpochSeconds
+// returned false for.
+func newEpochSecondsOverflowError(t cborType, val uint64) *UnmarshalTypeError {
+	var number string
+	switch {
+	case t == cborTypePositiveInt:
+		number = strconv.FormatUint(val, 10)
+	case val == math.MaxUint64:
+		// Maximum absolute value representable by negative integer is 2^64,
+		// not 2^64-1, so it overflows uint64.
+		number = "-18446744073709551616"
+	default:
+		number = "-" + strconv.FormatUint(val+1, 10)
+	}
+	return &UnmarshalTypeError{
+		CBORType: t.String(),
+		GoType:   typeTime.String(),
+		errorMsg: number + " overflows Go's int64",
+	}
+}
+
+// parseEpochFloat parses a CBOR floating-point number to v as seconds since the Unix epoch,
 // as specified for CBOR tag 1 content.  NaN and infinity are parsed as time.Time's zero
-// value.  It assumes the next data item is of CBOR primitives type, and returns an error
-// if it isn't a floating-point number.
-func (d *decoder) parseEpochFloat() (time.Time, error) {
+// value.  It assumes the next data item is of CBOR primitives type.  If it isn't a
+// floating-point number, or if it overflows, it returns an error without modifying v.
+func (d *decoder) parseEpochFloat(v *time.Time) error {
 	t, ai, val := d.readHead()
 
 	var f float64
@@ -1991,33 +1995,30 @@ func (d *decoder) parseEpochFloat() (time.Time, error) {
 		f = math.Float64frombits(val)
 
 	default:
-		return time.Time{}, &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
+		return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
 	}
 
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		// https://www.rfc-editor.org/rfc/rfc8949.html#section-3.4.2-6
-		return time.Time{}, nil
+		*v = time.Time{}
+		return nil
 	}
 	seconds, fractional := math.Modf(f)
 	if seconds >= math.MaxInt64 || seconds < math.MinInt64 {
-		return time.Time{}, &UnmarshalTypeError{
+		return &UnmarshalTypeError{
 			CBORType: t.String(),
 			GoType:   typeTime.String(),
 			errorMsg: fmt.Sprintf("%v overflows Go's int64", f),
 		}
 	}
-	tm := time.Unix(int64(seconds), int64(fractional*1e9))
-	return tm, nil
+	*v = time.Unix(int64(seconds), int64(fractional*1e9))
+	return nil
 }
 
-// timeToAny returns tm, decoded from the time tag tagNum, in the form specified by
-// DecOptions.TimeTagToAny.  Only tag 0 carries a UTC offset, so times decoded from
-// other tags are formatted in UTC.
-func (d *decoder) timeToAny(tm time.Time, tagNum uint64) (any, error) {
-	if d.dm.timeTagToAny == TimeTagToTime {
-		return tm, nil
-	}
-
+// timeToText returns tm, decoded from the time tag tagNum, as a string in the format
+// specified by DecOptions.TimeTagToAny, which must not be TimeTagToTime.  Only tag 0
+// carries a UTC offset, so times decoded from other tags are formatted in UTC.
+func (d *decoder) timeToText(tm time.Time, tagNum uint64) (any, error) {
 	if tagNum != tagNumRFC3339Time {
 		tm = tm.UTC()
 	}
@@ -2382,7 +2383,10 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 				return nil, err
 			}
 
-			return d.timeToAny(tm, tagNum)
+			if d.dm.timeTagToAny == TimeTagToTime {
+				return tm, nil
+			}
+			return d.timeToText(tm, tagNum)
 
 		case tagNumExtendedTime:
 			// If decoding extended time to time is not configured, treat tag 1001 as
@@ -2395,7 +2399,10 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 				if err != nil {
 					return nil, err
 				}
-				return d.timeToAny(tm, tagNum)
+				if d.dm.timeTagToAny == TimeTagToTime {
+					return tm, nil
+				}
+				return d.timeToText(tm, tagNum)
 			}
 
 		case tagNumUnsignedBignum:
