@@ -1833,76 +1833,133 @@ func (d *decoder) parseToTime(v *time.Time) error {
 		*v = tm
 		return nil
 
-	case cborTypePositiveInt:
-		_, _, val := d.readHead()
-		if val > math.MaxInt64 {
-			return &UnmarshalTypeError{
-				CBORType: t.String(),
-				GoType:   typeTime.String(),
-				errorMsg: fmt.Sprintf("%d overflows Go's int64", val),
-			}
+	case cborTypePositiveInt, cborTypeNegativeInt:
+		secs, err := d.parseEpochSeconds()
+		if err != nil {
+			return err
 		}
-		*v = time.Unix(int64(val), 0)
-		return nil
-
-	case cborTypeNegativeInt:
-		_, _, val := d.readHead()
-		if val > math.MaxInt64 {
-			if val == math.MaxUint64 {
-				// Maximum absolute value representable by negative integer is 2^64,
-				// not 2^64-1, so it overflows uint64.
-				return &UnmarshalTypeError{
-					CBORType: t.String(),
-					GoType:   typeTime.String(),
-					errorMsg: "-18446744073709551616 overflows Go's int64",
-				}
-			}
-			return &UnmarshalTypeError{
-				CBORType: t.String(),
-				GoType:   typeTime.String(),
-				errorMsg: fmt.Sprintf("-%d overflows Go's int64", val+1),
-			}
-		}
-		*v = time.Unix(int64(-1)^int64(val), 0)
+		*v = time.Unix(secs, 0)
 		return nil
 
 	case cborTypePrimitives:
-		_, ai, val := d.readHead()
-		var f float64
-		switch ai {
-		case additionalInformationAsFloat16:
-			f = float64(float16.Frombits(uint16(val)).Float32()) //nolint:gosec
-
-		case additionalInformationAsFloat32:
-			f = float64(math.Float32frombits(uint32(val))) //nolint:gosec
-
-		case additionalInformationAsFloat64:
-			f = math.Float64frombits(val)
-
-		default:
-			return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
+		tm, err := d.parseEpochFloat()
+		if err != nil {
+			return err
 		}
-
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			// https://www.rfc-editor.org/rfc/rfc8949.html#section-3.4.2-6
-			*v = time.Time{}
-			return nil
-		}
-		seconds, fractional := math.Modf(f)
-		if seconds >= math.MaxInt64 || seconds < math.MinInt64 {
-			return &UnmarshalTypeError{
-				CBORType: t.String(),
-				GoType:   typeTime.String(),
-				errorMsg: fmt.Sprintf("%v overflows Go's int64", f),
-			}
-		}
-		*v = time.Unix(int64(seconds), int64(fractional*1e9))
+		*v = tm
 		return nil
 
 	default:
 		d.skip()
 		return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
 	}
+}
+
+// parseEpochSeconds parses a CBOR integer as seconds since the Unix epoch, as specified
+// for CBOR tag 1 content.  It assumes the next data item is a CBOR integer.
+func (d *decoder) parseEpochSeconds() (int64, error) {
+	t, _, val := d.readHead()
+
+	if t == cborTypePositiveInt {
+		if val > math.MaxInt64 {
+			return 0, &UnmarshalTypeError{
+				CBORType: t.String(),
+				GoType:   typeTime.String(),
+				errorMsg: fmt.Sprintf("%d overflows Go's int64", val),
+			}
+		}
+		return int64(val), nil
+	}
+
+	if val > math.MaxInt64 {
+		if val == math.MaxUint64 {
+			// Maximum absolute value representable by negative integer is 2^64,
+			// not 2^64-1, so it overflows uint64.
+			return 0, &UnmarshalTypeError{
+				CBORType: t.String(),
+				GoType:   typeTime.String(),
+				errorMsg: "-18446744073709551616 overflows Go's int64",
+			}
+		}
+		return 0, &UnmarshalTypeError{
+			CBORType: t.String(),
+			GoType:   typeTime.String(),
+			errorMsg: fmt.Sprintf("-%d overflows Go's int64", val+1),
+		}
+	}
+	return int64(-1) ^ int64(val), nil
+}
+
+// parseEpochFloat parses a CBOR floating-point number as seconds since the Unix epoch,
+// as specified for CBOR tag 1 content.  NaN and infinity are parsed as time.Time's zero
+// value.  It assumes the next data item is of CBOR primitives type, and returns an error
+// if it isn't a floating-point number.
+func (d *decoder) parseEpochFloat() (time.Time, error) {
+	t, ai, val := d.readHead()
+
+	var f float64
+	switch ai {
+	case additionalInformationAsFloat16:
+		f = float64(float16.Frombits(uint16(val)).Float32()) //nolint:gosec
+
+	case additionalInformationAsFloat32:
+		f = float64(math.Float32frombits(uint32(val))) //nolint:gosec
+
+	case additionalInformationAsFloat64:
+		f = math.Float64frombits(val)
+
+	default:
+		return time.Time{}, &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
+	}
+
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		// https://www.rfc-editor.org/rfc/rfc8949.html#section-3.4.2-6
+		return time.Time{}, nil
+	}
+	seconds, fractional := math.Modf(f)
+	if seconds >= math.MaxInt64 || seconds < math.MinInt64 {
+		return time.Time{}, &UnmarshalTypeError{
+			CBORType: t.String(),
+			GoType:   typeTime.String(),
+			errorMsg: fmt.Sprintf("%v overflows Go's int64", f),
+		}
+	}
+	tm := time.Unix(int64(seconds), int64(fractional*1e9))
+	return tm, nil
+}
+
+// timeToAny returns tm, decoded from the time tag tagNum, in the form specified by
+// DecOptions.TimeTagToAny.  Only tag 0 carries a UTC offset, so times decoded from
+// other tags are formatted in UTC.
+func (d *decoder) timeToAny(tm time.Time, tagNum uint64) (any, error) {
+	if d.dm.timeTagToAny == TimeTagToTime {
+		return tm, nil
+	}
+
+	if tagNum != tagNumRFC3339Time {
+		tm = tm.UTC()
+	}
+
+	if d.dm.timeTagToAny == TimeTagToRFC3339 {
+		// Call time.MarshalText() to format decoded time to RFC3339 format,
+		// and return error on time value that cannot be represented in
+		// RFC3339 format. E.g. year cannot exceed 9999, etc.
+		text, err := tm.Truncate(time.Second).MarshalText()
+		if err != nil {
+			return nil, fmt.Errorf("cbor: decoded time cannot be represented in RFC3339 format: %v", err)
+		}
+		return string(text), nil
+	}
+
+	// TimeTagToRFC3339Nano
+	// Call time.MarshalText() to format decoded time to RFC3339 format,
+	// and return error on time value that cannot be represented in
+	// RFC3339 format with sub-second precision.
+	text, err := tm.MarshalText()
+	if err != nil {
+		return nil, fmt.Errorf("cbor: decoded time cannot be represented in RFC3339 format with sub-second precision: %v", err)
+	}
+	return string(text), nil
 }
 
 // parseBignumToValue decodes bignum (tag 2 and 3 content) to v.
@@ -2243,39 +2300,7 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 				return nil, err
 			}
 
-			switch d.dm.timeTagToAny {
-			case TimeTagToTime:
-				return tm, nil
-
-			case TimeTagToRFC3339:
-				if tagNum == 1 {
-					tm = tm.UTC()
-				}
-				// Call time.MarshalText() to format decoded time to RFC3339 format,
-				// and return error on time value that cannot be represented in
-				// RFC3339 format. E.g. year cannot exceed 9999, etc.
-				text, err := tm.Truncate(time.Second).MarshalText()
-				if err != nil {
-					return nil, fmt.Errorf("cbor: decoded time cannot be represented in RFC3339 format: %v", err)
-				}
-				return string(text), nil
-
-			case TimeTagToRFC3339Nano:
-				if tagNum == 1 {
-					tm = tm.UTC()
-				}
-				// Call time.MarshalText() to format decoded time to RFC3339 format,
-				// and return error on time value that cannot be represented in
-				// RFC3339 format with sub-second precision.
-				text, err := tm.MarshalText()
-				if err != nil {
-					return nil, fmt.Errorf("cbor: decoded time cannot be represented in RFC3339 format with sub-second precision: %v", err)
-				}
-				return string(text), nil
-
-			default:
-				// not reachable
-			}
+			return d.timeToAny(tm, tagNum)
 
 		case tagNumUnsignedBignum:
 			b, _ := d.parseByteString()
