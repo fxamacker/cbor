@@ -543,9 +543,24 @@ func TestDecodeExtendedTimeTagOption(t *testing.T) {
 		{
 			name:     "map in other tag",
 			data:     mustHexDecode("d903e8a2011a6b49d200281a075bcd15"), // 1000({1: 1800000000, -9: 123456789})
-			ignored:  result{want: want},
+			ignored:  result{want: unmodified, wantErrorMsg: "cbor: cannot unmarshal map into Go value of type time.Time (expect map in CBOR tag 1001, got tag 1000)"},
 			optional: result{want: unmodified, wantErrorMsg: wrongTagErrorMsg},
 			required: result{want: unmodified, wantErrorMsg: wrongTagErrorMsg},
+		},
+		{
+			// RFC 9581 specifies the same map for duration (tag 1002), which isn't time.
+			name:     "duration",
+			data:     mustHexDecode("d903eaa10105"), // 1002({1: 5})
+			ignored:  result{want: unmodified, wantErrorMsg: "cbor: cannot unmarshal map into Go value of type time.Time (expect map in CBOR tag 1001, got tag 1002)"},
+			optional: result{want: unmodified, wantErrorMsg: "cbor: wrong tag number for time.Time, got 1002, expect 0, 1 or 1001"},
+			required: result{want: unmodified, wantErrorMsg: "cbor: wrong tag number for time.Time, got 1002, expect 0, 1 or 1001"},
+		},
+		{
+			name:     "duration in tag 1001",
+			data:     mustHexDecode("d903e9d903eaa10105"), // 1001(1002({1: 5}))
+			ignored:  result{want: unmodified, wantErrorMsg: "cbor: cannot unmarshal map into Go value of type time.Time (expect map in CBOR tag 1001, got tag 1002)"},
+			optional: result{want: unmodified, wantErrorMsg: "cbor: tag number 1001 must be followed by map, got tag"},
+			required: result{want: unmodified, wantErrorMsg: "cbor: tag number 1001 must be followed by map, got tag"},
 		},
 		{
 			name:     "tag 1001 in other tag",

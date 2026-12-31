@@ -816,11 +816,12 @@ type DecOptions struct {
 	//   enclosed in tags other than 0 and 1 are decoded as though enclosed
 	//   in tag 0. Untagged unsigned integers, negative integers, and
 	//   floating-point numbers (or those enclosed in tags other than 0 and
-	//   1) are decoded as though enclosed in tag 1. Untagged maps and maps
-	//   enclosed in tags other than 0 and 1 are decoded as though enclosed
-	//   in tag 1001. Decoding a tag other than 0 or 1 enclosing simple values
-	//   null or undefined into a time.Time does not modify the destination
-	//   value.
+	//   1) are decoded as though enclosed in tag 1. Untagged maps are decoded
+	//   as though enclosed in tag 1001. Maps directly enclosed in a tag other
+	//   than 1001 produce an error because they can have another meaning,
+	//   such as duration (tag 1002). Decoding a tag other than 0 or 1
+	//   enclosing simple values null or undefined into a time.Time does not
+	//   modify the destination value.
 	//
 	//   DecTagOptional: Untagged text strings are decoded as though
 	//   enclosed in tag 0. Untagged unsigned integers, negative integers,
@@ -834,10 +835,11 @@ type DecOptions struct {
 	//
 	// Tag 1001 (extended time specified by RFC 9581) is decoded with
 	// 1-nanosecond precision, and finer precision is truncated. The base
-	// time must be an integer or a floating-point number (key 1), and the
-	// timescale must be UTC. Elective information that doesn't affect the
-	// time is ignored, such as time zone hint and clock quality. Critical
-	// information other than UTC timescale produces an error.
+	// time must be an integer or a floating-point number (key 1). TAI
+	// timescale produces an error, and so does critical information other
+	// than UTC timescale. Other elective information is ignored as required
+	// by RFC 9581, such as time zone hint, clock quality, and timescales
+	// that aren't UTC or TAI.
 	TimeTag DecTagMode
 
 	// MaxNestedLevels specifies the max nesting depth allowed for a CBOR data item
@@ -1835,9 +1837,20 @@ func (d *decoder) parseToTime(v *time.Time) error {
 	if t := d.nextCBORType(); t == cborTypeTag {
 		if d.dm.timeTag == DecTagIgnored {
 			// Skip all enclosing tags
+			var tagNum uint64
 			for t == cborTypeTag {
-				d.readHead()
+				_, _, tagNum = d.readHead()
 				t = d.nextCBORType()
+			}
+			// The same map can have a different meaning in another tag.  For example,
+			// tag 1002 (duration) content has the same format as tag 1001 content.
+			if t == cborTypeMap && tagNum != tagNumExtendedTime {
+				d.skip()
+				return &UnmarshalTypeError{
+					CBORType: t.String(),
+					GoType:   typeTime.String(),
+					errorMsg: "expect map in CBOR tag 1001, got tag " + strconv.FormatUint(tagNum, 10),
+				}
 			}
 			if d.nextCBORNil() {
 				d.skip()

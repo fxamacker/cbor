@@ -37,7 +37,7 @@ const (
 type extendedTimeKey struct {
 	cborType cborType // positive integer, negative integer, or text string
 	arg      uint64   // argument of integer key: n represents key n or key -1-n
-	text     string   // text string key
+	text     string   // text string key, only set if duplicate map keys are detected
 }
 
 // toInt64 returns the integer key, or 0 if the key isn't an integer that fits into int64.
@@ -265,6 +265,10 @@ func (d *decoder) parseExtendedTimeKey() (extendedTimeKey, error) {
 		b, err := d.parseTextString()
 		if err != nil {
 			return extendedTimeKey{}, err
+		}
+		if d.dm.dupMapKey != DupMapKeyEnforcedAPF {
+			// Text string keys are ignored, so they are only needed to detect duplicates.
+			return extendedTimeKey{cborType: t}, nil
 		}
 		return extendedTimeKey{cborType: t, text: string(b)}, nil
 
