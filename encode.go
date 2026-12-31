@@ -82,10 +82,11 @@ import (
 // were fields in the outer struct.  Marshal follows the same struct fields
 // visibility rules used by JSON encoding package.
 //
-// time.Time values encode as text strings specified in RFC3339 or numerical
-// representation of seconds since January 1, 1970 UTC depending on
-// EncOptions.Time setting.  Also See EncOptions.TimeTag to encode
-// time.Time as CBOR tag with tag number 0 or 1.
+// time.Time values encode as text strings specified in RFC3339, numerical
+// representation of seconds since January 1, 1970 UTC, or extended time
+// specified in RFC 9581 depending on EncOptions.Time setting.  Also See
+// EncOptions.TimeTag to encode time.Time as CBOR tag with tag number 0, 1,
+// or 1001.
 //
 // big.Int values encode as CBOR integers (type 0 and 1) if values fit.
 // Otherwise, big.Int values encode as CBOR bignums (tag 2 and 3).  See
@@ -313,15 +314,17 @@ func (icm InfConvertMode) valid() bool {
 	return icm >= 0 && icm < maxInfConvert
 }
 
-// TimeMode selects the RFC 8949 (CBOR) format to use when encoding time.Time values:
-//   - Section 3.4.1: Standard Date/Time String (CBOR tag 0)
-//   - Section 3.4.2: Epoch-Based Date/Time (CBOR tag 1, integer or floating-point)
+// TimeMode selects the format to use when encoding time.Time values:
+//   - RFC 8949 Section 3.4.1: Standard Date/Time String (CBOR tag 0)
+//   - RFC 8949 Section 3.4.2: Epoch-Based Date/Time (CBOR tag 1, integer or floating-point)
+//   - RFC 9581 Section 3: Extended Time (CBOR tag 1001, map)
 //
-// To emit CBOR tag number 0 or 1, use EncOptions{TimeTag: EncTagRequired}.
+// To emit CBOR tag number 0, 1, or 1001, use EncOptions{TimeTag: EncTagRequired}.
 //
 // RFC 8949 specifies fractional seconds as text or floating-point, but not as integers.
-// User-defined types can use integer-based format for fractional seconds by implementing
-// cbor.Marshaler and cbor.Unmarshaler (without CBOR tag number 0 or 1).
+// To encode fractional seconds as an integer, use TimeRFC9581Nano.  User-defined types can
+// use other formats by implementing cbor.Marshaler and cbor.Unmarshaler (without CBOR tag
+// number 0 or 1).
 type TimeMode int
 
 const (
@@ -334,8 +337,8 @@ const (
 	// fractional seconds, with up to 1-microsecond precision that decreases for times
 	// far from 1970.  Like all binary floating-point formats, IEEE 754 binary64
 	// (float64) cannot represent most decimal fractions exactly.
-	// For more precision, use TimeRFC3339NanoUTC or a custom CBOR time format (see
-	// TimeMode and cbor.Marshaler) to store fractional seconds in an integer.
+	// For more precision, use TimeRFC9581Nano to store fractional seconds in an integer,
+	// TimeRFC3339NanoUTC, or a custom CBOR time format (see TimeMode and cbor.Marshaler).
 	TimeUnixMicro
 
 	// TimeUnixDynamic encodes to the integer or floating-point format specified by
@@ -366,6 +369,15 @@ const (
 	// 1-nanosecond precision and the time converted to UTC ("Z").
 	// Marshal returns UnsupportedValueError if the UTC year is outside 0000-9999.
 	TimeRFC3339NanoUTC
+
+	// TimeRFC9581Nano encodes to the extended time format specified by RFC 9581, with
+	// 1-nanosecond precision.  It encodes to a map with the integer seconds elapsed since
+	// January 1, 1970 UTC (key 1) and the integer nanoseconds within the second (key -9).
+	// The UTC offset of the time.Time is not encoded.
+	// The time is identified as extended time by CBOR tag number 1001, so use
+	// EncOptions{TimeTag: EncTagRequired} unless the data is only decoded to time.Time
+	// or its format is known by other means.
+	TimeRFC9581Nano
 
 	maxTimeMode
 )
@@ -596,7 +608,8 @@ type EncOptions struct {
 	Time TimeMode
 
 	// TimeTag allows time.Time to be encoded with a tag number.
-	// RFC3339 format gets tag number 0, and numeric epoch time tag number 1.
+	// RFC3339 format gets tag number 0, numeric epoch time tag number 1,
+	// and RFC 9581 extended time tag number 1001.
 	TimeTag EncTagMode
 
 	// IndefLength specifies whether to allow indefinite-length CBOR items.
@@ -1714,11 +1727,14 @@ func encodeTime(dst []byte, em *encMode, v reflect.Value) ([]byte, error) {
 		return dst, nil
 	}
 	if em.timeTag == EncTagRequired {
-		tagNumber := 1
-		if em.time == TimeRFC3339 || em.time == TimeRFC3339Nano || em.time == TimeRFC3339NanoUTC {
-			tagNumber = 0
+		var tagNumber uint64 = tagNumEpochTime
+		switch em.time {
+		case TimeRFC3339, TimeRFC3339Nano, TimeRFC3339NanoUTC:
+			tagNumber = tagNumRFC3339Time
+		case TimeRFC9581Nano:
+			tagNumber = tagNumExtendedTime
 		}
-		dst = appendHead(dst, byte(cborTypeTag), uint64(tagNumber))
+		dst = appendHead(dst, byte(cborTypeTag), tagNumber)
 	}
 	var s string
 	switch em.time {
@@ -1750,6 +1766,9 @@ func encodeTime(dst []byte, em *encMode, v reflect.Value) ([]byte, error) {
 		f := float64(secs) + float64(nsecs)/1e9
 		return appendFloat64WithEM(dst, em, f)
 
+	case TimeRFC9581Nano:
+		return appendExtendedTime(dst, t), nil
+
 	case TimeRFC3339:
 		s = t.Format(time.RFC3339)
 
@@ -1763,6 +1782,26 @@ func encodeTime(dst []byte, em *encMode, v reflect.Value) ([]byte, error) {
 		return dst, err
 	}
 	return encodeString(dst, em, reflect.ValueOf(s))
+}
+
+// appendExtendedTime appends t as CBOR tag 1001 content specified by RFC 9581.
+// The order of map keys is the same in all sort modes that specify an order.
+func appendExtendedTime(dst []byte, t time.Time) []byte {
+	const mapPairs = 2
+	dst = appendHead(dst, byte(cborTypeMap), mapPairs)
+
+	dst = appendPositiveInt(dst, extendedTimeKeyBaseTime)
+	secs := t.Unix()
+	if secs >= 0 {
+		dst = appendPositiveInt(dst, uint64(secs))
+	} else {
+		dst = appendNegativeInt(dst, secs)
+	}
+
+	// Nanoseconds are never negative.  They are added to the seconds, including for
+	// times before 1970.
+	dst = appendNegativeInt(dst, extendedTimeKeyNanoseconds)
+	return appendPositiveInt(dst, uint64(t.Nanosecond())) //nolint:gosec
 }
 
 // checkRFC3339Limits returns an error if s, text formatted by Go using the

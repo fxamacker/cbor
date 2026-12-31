@@ -60,6 +60,41 @@ func ExampleMarshal_time() {
 	// 1a514b67b0
 }
 
+// This example encodes and decodes time.Time with nanosecond precision by using
+// extended time (CBOR tag 1001) specified by RFC 9581.
+func ExampleMarshal_timeWithNanoseconds() {
+	tm := time.Date(2027, 1, 15, 8, 0, 0, 123456789, time.UTC)
+
+	em, err := cbor.EncOptions{
+		Time:    cbor.TimeRFC9581Nano,
+		TimeTag: cbor.EncTagRequired,
+	}.EncMode()
+	if err != nil {
+		fmt.Println("error:", err)
+	}
+	b, err := em.Marshal(tm)
+	if err != nil {
+		fmt.Println("error:", err)
+	}
+	fmt.Printf("%x\n", b)
+
+	edn, err := cbor.Diagnose(b)
+	if err != nil {
+		fmt.Println("error:", err)
+	}
+	fmt.Println(edn)
+
+	var decoded time.Time
+	if err := cbor.Unmarshal(b, &decoded); err != nil {
+		fmt.Println("error:", err)
+	}
+	fmt.Println(decoded.Equal(tm))
+	// Output:
+	// d903e9a2011a6b49d200281a075bcd15
+	// 1001({1: 1800000000, -9: 123456789})
+	// true
+}
+
 // This example uses Marshal to encode struct and map in canonical form.
 func ExampleMarshal_canonical() {
 	type Animal struct {
