@@ -168,6 +168,10 @@ func (d *decoder) checkExtendedTimeTagContent() error {
 // parseExtendedTime parses a CBOR map as extended time (CBOR tag 1001 content) specified
 // by RFC 9581.  It assumes the next data item is a CBOR map.
 func (d *decoder) parseExtendedTime() (time.Time, error) {
+	if tm, ok := d.tryParseSecondsAndNanoseconds(); ok {
+		return tm, nil
+	}
+
 	off := d.off
 
 	et, err := d.parseExtendedTimeMap()
@@ -178,6 +182,50 @@ func (d *decoder) parseExtendedTime() (time.Time, error) {
 		return time.Time{}, err
 	}
 	return et.toTime()
+}
+
+// tryParseSecondsAndNanoseconds is a fast path for extended time in the format encoded by
+// TimeRFC9581Nano: {1: integer seconds, -9: nanoseconds less than 1 second}.
+// If the next data item is anything else, including invalid extended time, it returns
+// false without moving the data offset, so the caller must use parseExtendedTimeMap.
+// It assumes the next data item is a CBOR map.
+func (d *decoder) tryParseSecondsAndNanoseconds() (time.Time, bool) {
+	const (
+		headMapWith2Pairs  = byte(cborTypeMap) | 2
+		headBaseTimeKey    = byte(cborTypePositiveInt) | extendedTimeKeyBaseTime
+		headNanosecondsKey = byte(cborTypeNegativeInt) | (-1 - extendedTimeKeyNanoseconds)
+		maxNanoseconds     = 999999999
+	)
+
+	off := d.off
+
+	// The data is well-formed, so a map with 2 pairs is followed by at least 4 bytes.
+	if d.data[off] != headMapWith2Pairs || d.data[off+1] != headBaseTimeKey {
+		return time.Time{}, false
+	}
+	d.off += 2
+
+	baseTimeType := d.nextCBORType()
+	if baseTimeType != cborTypePositiveInt && baseTimeType != cborTypeNegativeInt {
+		d.off = off
+		return time.Time{}, false
+	}
+	_, _, val := d.readHead()
+	seconds, ok := toEpochSeconds(baseTimeType, val)
+	if !ok || d.data[d.off] != headNanosecondsKey {
+		d.off = off
+		return time.Time{}, false
+	}
+	d.off++
+
+	nanosecondsType, _, nanoseconds := d.readHead()
+	if nanosecondsType != cborTypePositiveInt || nanoseconds > maxNanoseconds {
+		d.off = off
+		return time.Time{}, false
+	}
+
+	tm := time.Unix(seconds, int64(nanoseconds))
+	return tm, true
 }
 
 // parseExtendedTimeMap parses the map entries of extended time.  If it returns an error,
