@@ -110,6 +110,7 @@ import (
 //
 // Unmarshal supports CBOR tag 55799 (self-describe CBOR), tag 0 and 1 (time),
 // tag 2 and 3 (bignum), and tag 1001 (extended time) when decoding to time.Time.
+// See DecOptions.ExtendedTimeTagToAny for decoding tag 1001 to an empty interface value.
 //
 // Unmarshal returns ExtraneousDataError error (without decoding into v)
 // if there are any remaining bytes following the first valid CBOR data item.
@@ -558,6 +559,7 @@ func (fnbsm FieldNameByteStringMode) valid() bool {
 
 // UnrecognizedTagToAnyMode specifies how to decode unrecognized CBOR tag into a value of type any.
 // Currently, recognized CBOR tag numbers are 0, 1, 2, 3, or registered by TagSet with DecTag other than DecTagIgnored.
+// CBOR tag number 1001 is also recognized if ExtendedTimeTagToAny is ExtendedTimeTagToTime.
 type UnrecognizedTagToAnyMode int
 
 const (
@@ -598,6 +600,28 @@ const (
 
 func (tttam TimeTagToAnyMode) valid() bool {
 	return tttam >= 0 && tttam < maxTimeTagToAnyMode
+}
+
+// ExtendedTimeTagToAnyMode specifies how to decode CBOR tag 1001 (extended time specified by RFC 9581)
+// into a value of type any.
+type ExtendedTimeTagToAnyMode int
+
+const (
+	// ExtendedTimeTagToTag decodes CBOR tag 1001 like tags that aren't built-in
+	// when decoding tag 1001 into a value of type any.  It decodes to the type registered
+	// for tag 1001 by TagSet, or as specified by UnrecognizedTagToAny if there is none.
+	ExtendedTimeTagToTag ExtendedTimeTagToAnyMode = iota
+
+	// ExtendedTimeTagToTime decodes CBOR tag 1001 as time when decoding tag 1001 into
+	// a value of type any.  It decodes to a time.Time value or a time string, as specified
+	// by TimeTagToAny.  It cannot be used with TagSet that has a type registered for tag 1001.
+	ExtendedTimeTagToTime
+
+	maxExtendedTimeTagToAnyMode
+)
+
+func (etttam ExtendedTimeTagToAnyMode) valid() bool {
+	return etttam >= 0 && etttam < maxExtendedTimeTagToAnyMode
 }
 
 // SimpleValueRegistry is a registry of unmarshaling behaviors for each possible CBOR simple value
@@ -892,11 +916,16 @@ type DecOptions struct {
 
 	// UnrecognizedTagToAny specifies how to decode unrecognized CBOR tag into a value of type any.
 	// Currently, recognized CBOR tag numbers are 0, 1, 2, 3, or registered by TagSet with DecTag other than DecTagIgnored.
+	// CBOR tag number 1001 is also recognized if ExtendedTimeTagToAny is ExtendedTimeTagToTime.
 	UnrecognizedTagToAny UnrecognizedTagToAnyMode
 
 	// TimeTagToAny specifies how to decode CBOR tag 0 and 1 into a value of type any.
 	// Based on the specified mode, Unmarshal can return a time.Time value or a time string in a specific format.
 	TimeTagToAny TimeTagToAnyMode
+
+	// ExtendedTimeTagToAny specifies how to decode CBOR tag 1001 (extended time specified by RFC 9581)
+	// into a value of type any.  It doesn't affect decoding tag 1001 into a time.Time value.
+	ExtendedTimeTagToAny ExtendedTimeTagToAnyMode
 
 	// SimpleValues is an immutable mapping from each CBOR simple value to a corresponding
 	// unmarshal behavior. If nil, the simple values false, true, null, and undefined are mapped
@@ -974,6 +1003,11 @@ func (opts DecOptions) validForTags(tags TagSet) error { //nolint:gocritic // ig
 			}
 		}
 
+	}
+	if opts.ExtendedTimeTagToAny == ExtendedTimeTagToTime {
+		if rt := tags.getDecTypeFromTagNum([]uint64{tagNumExtendedTime}); rt != nil {
+			return fmt.Errorf("cbor: DecMode with ExtendedTimeTagToAny set to ExtendedTimeTagToTime treats tag %d as built-in and conflicts with the provided TagSet's registration of %v", tagNumExtendedTime, rt)
+		}
 	}
 	return nil
 }
@@ -1116,6 +1150,10 @@ func (opts DecOptions) decMode() (*decMode, error) { //nolint:gocritic // ignore
 		return nil, invalidDecOptionError("TimeTagToAny", int(opts.TimeTagToAny))
 	}
 
+	if !opts.ExtendedTimeTagToAny.valid() {
+		return nil, invalidDecOptionError("ExtendedTimeTagToAny", int(opts.ExtendedTimeTagToAny))
+	}
+
 	if !opts.NaN.valid() {
 		return nil, invalidDecOptionError("NaN", int(opts.NaN))
 	}
@@ -1164,6 +1202,7 @@ func (opts DecOptions) decMode() (*decMode, error) { //nolint:gocritic // ignore
 		fieldNameByteString:       opts.FieldNameByteString,
 		unrecognizedTagToAny:      opts.UnrecognizedTagToAny,
 		timeTagToAny:              opts.TimeTagToAny,
+		extendedTimeTagToAny:      opts.ExtendedTimeTagToAny,
 		simpleValues:              simpleValues,
 		nan:                       opts.NaN,
 		inf:                       opts.Inf,
@@ -1303,6 +1342,7 @@ type decMode struct {
 	fieldNameByteString       FieldNameByteStringMode
 	unrecognizedTagToAny      UnrecognizedTagToAnyMode
 	timeTagToAny              TimeTagToAnyMode
+	extendedTimeTagToAny      ExtendedTimeTagToAnyMode
 	simpleValues              *SimpleValueRegistry
 	nan                       NaNMode
 	inf                       InfMode
@@ -1353,6 +1393,7 @@ func (dm *decMode) DecOptions() DecOptions {
 		FieldNameByteString:       dm.fieldNameByteString,
 		UnrecognizedTagToAny:      dm.unrecognizedTagToAny,
 		TimeTagToAny:              dm.timeTagToAny,
+		ExtendedTimeTagToAny:      dm.extendedTimeTagToAny,
 		SimpleValues:              simpleValues,
 		NaN:                       dm.nan,
 		Inf:                       dm.inf,
@@ -2327,6 +2368,20 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 			}
 
 			return d.timeToAny(tm, tagNum)
+
+		case tagNumExtendedTime:
+			// If decoding extended time to time is not configured, treat tag 1001 as
+			// an unregistered tag.
+			if d.dm.extendedTimeTagToAny == ExtendedTimeTagToTime {
+				if err := d.checkExtendedTimeTagContent(); err != nil {
+					return nil, err
+				}
+				tm, err := d.parseExtendedTime()
+				if err != nil {
+					return nil, err
+				}
+				return d.timeToAny(tm, tagNum)
+			}
 
 		case tagNumUnsignedBignum:
 			b, _ := d.parseByteString()

@@ -672,6 +672,111 @@ func TestDecodeExtendedTimeStreaming(t *testing.T) {
 	testDecoderEOF(t, dec)
 }
 
+func TestDecModeExtendedTimeTagToAny(t *testing.T) {
+	data := mustHexDecode("d903e9a2011a6b49d200281a075bcd15") // 1001({1: 1800000000, -9: 123456789})
+	content := map[any]any{uint64(1): uint64(1800000000), int64(-9): uint64(123456789)}
+
+	testCases := []struct {
+		name         string
+		opts         DecOptions
+		data         []byte
+		want         any
+		wantErrorMsg string
+	}{
+		// ExtendedTimeTagToTag
+		{
+			name: "default is Tag",
+			opts: DecOptions{},
+			data: data,
+			want: Tag{Number: 1001, Content: content},
+		},
+		{
+			name: "default is not affected by TimeTagToAny",
+			opts: DecOptions{TimeTagToAny: TimeTagToRFC3339Nano},
+			data: data,
+			want: Tag{Number: 1001, Content: content},
+		},
+		{
+			name: "default with UnrecognizedTagContentToAny is tag content",
+			opts: DecOptions{UnrecognizedTagToAny: UnrecognizedTagContentToAny},
+			data: data,
+			want: content,
+		},
+		{
+			name: "default doesn't validate tag content",
+			opts: DecOptions{},
+			data: mustHexDecode("d903e96178"), // 1001("x")
+			want: Tag{Number: 1001, Content: "x"},
+		},
+
+		// ExtendedTimeTagToTime
+		{
+			name: "time.Time",
+			opts: DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime},
+			data: data,
+			want: time.Unix(1800000000, 123456789),
+		},
+		{
+			name: "time.Time is not affected by UnrecognizedTagToAny",
+			opts: DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime, UnrecognizedTagToAny: UnrecognizedTagContentToAny},
+			data: data,
+			want: time.Unix(1800000000, 123456789),
+		},
+		{
+			name: "RFC 3339 string",
+			opts: DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime, TimeTagToAny: TimeTagToRFC3339},
+			data: data,
+			want: "2027-01-15T08:00:00Z",
+		},
+		{
+			name: "RFC 3339 string with nanoseconds",
+			opts: DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime, TimeTagToAny: TimeTagToRFC3339Nano},
+			data: data,
+			want: "2027-01-15T08:00:00.123456789Z",
+		},
+		{
+			name: "nested in array and map",
+			opts: DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime, TimeTagToAny: TimeTagToRFC3339Nano},
+			data: mustHexDecode("82a16174d903e9a201002801d903e9a10101"), // [{"t": 1001({1: 0, -9: 1})}, 1001({1: 1})]
+			want: []any{map[any]any{"t": "1970-01-01T00:00:00.000000001Z"}, "1970-01-01T00:00:01Z"},
+		},
+		{
+			name: "untagged map is not time",
+			opts: DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime},
+			data: data[3:],
+			want: content,
+		},
+		{
+			name:         "year outside of range for RFC 3339",
+			opts:         DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime, TimeTagToAny: TimeTagToRFC3339Nano},
+			data:         mustHexDecode("d903e9a1011b0000003afff44180"), // 1001({1: 253402300800}), 10000-01-01T00:00:00Z
+			wantErrorMsg: "cbor: decoded time cannot be represented in RFC3339 format with sub-second precision: Time.MarshalText: year outside of range [0,9999]",
+		},
+		{
+			name:         "tag content is not map",
+			opts:         DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime},
+			data:         mustHexDecode("d903e96178"), // 1001("x")
+			wantErrorMsg: "cbor: tag number 1001 must be followed by map, got UTF-8 text string",
+		},
+		{
+			name:         "invalid extended time",
+			opts:         DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime},
+			data:         mustHexDecode("d903e9a201000d01"), // 1001({1: 0, 13: 1})
+			wantErrorMsg: "cbor: cannot unmarshal map into Go value of type time.Time (extended time: unsupported timescale 1 in key 13)",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dm := mustDecMode(t, tc.opts)
+
+			var got any
+			err := unmarshalWithDM(t, dm, tc.data, &got)
+			checkUnmarshalCaseFunc[error](t, "dm.Unmarshal", got, err, tc.want, tc.wantErrorMsg != "", tc.wantErrorMsg, nonFloatEqual)
+		})
+	}
+}
+
 // TestExtendedTimeTagRegisteredInTagSet checks that decoding tag 1001 to time.Time doesn't
 // affect user-defined types that are registered for tag 1001.
 func TestExtendedTimeTagRegisteredInTagSet(t *testing.T) {
