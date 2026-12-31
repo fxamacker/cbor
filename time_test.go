@@ -496,14 +496,14 @@ func TestDecTimeTagOption(t *testing.T) {
 			cborRFC3339Time: mustHexDecode("c8c974323031332d30332d32315432303a30343a30305a"),
 			cborUnixTime:    mustHexDecode("c8c91a514b67b0"),
 			dm:              dmTimeTagOptional,
-			wantErrorMsg:    "cbor: wrong tag number for time.Time, got 8, expect 0 or 1",
+			wantErrorMsg:    "cbor: wrong tag number for time.Time, got 8, expect 0, 1 or 1001",
 		},
 		{
 			name:            "mis-tagged data with DecTagRequired option",
 			cborRFC3339Time: mustHexDecode("c8c974323031332d30332d32315432303a30343a30305a"),
 			cborUnixTime:    mustHexDecode("c8c91a514b67b0"),
 			dm:              dmTimeTagRequired,
-			wantErrorMsg:    "cbor: wrong tag number for time.Time, got 8, expect 0 or 1",
+			wantErrorMsg:    "cbor: wrong tag number for time.Time, got 8, expect 0, 1 or 1001",
 		},
 	}
 	for _, tc := range testCases {
@@ -668,13 +668,16 @@ func TestParseToTimeConsumeDataOnError(t *testing.T) {
 		name string
 		b    []byte
 	}{
-		{name: "byte string", b: mustHexDecode("4101")},                           // h'01'
-		{name: "indefinite-length byte string", b: mustHexDecode("5f4101ff")},     // (_ h'01')
-		{name: "array", b: mustHexDecode("8101")},                                 // [1]
-		{name: "indefinite-length array", b: mustHexDecode("9f01ff")},             // [_ 1]
-		{name: "map", b: mustHexDecode("a1616101")},                               // {"a": 1}
-		{name: "indefinite-length map", b: mustHexDecode("bf616101ff")},           // {_ "a": 1}
-		{name: "unregistered tag with map content", b: mustHexDecode("d903e8a0")}, // 1000({})
+		{name: "byte string", b: mustHexDecode("4101")},                                                            // h'01'
+		{name: "indefinite-length byte string", b: mustHexDecode("5f4101ff")},                                      // (_ h'01')
+		{name: "array", b: mustHexDecode("8101")},                                                                  // [1]
+		{name: "indefinite-length array", b: mustHexDecode("9f01ff")},                                              // [_ 1]
+		{name: "map", b: mustHexDecode("a1616101")},                                                                // {"a": 1}
+		{name: "indefinite-length map", b: mustHexDecode("bf616101ff")},                                            // {_ "a": 1}
+		{name: "unregistered tag with map content", b: mustHexDecode("d903e8a0")},                                  // 1000({})
+		{name: "extended time with unsupported key", b: mustHexDecode("d903e9a20482200501a0")},                     // 1001({4: [-1, 5], 1: {}})
+		{name: "indefinite-length extended time with unsupported key", b: mustHexDecode("d903e9bf0482200501a0ff")}, // 1001({_ 4: [-1, 5], 1: {}})
+		{name: "extended time without base time", b: mustHexDecode("d903e9a12801")},                                // 1001({-9: 1})
 	}
 
 	type structWithTime struct {
@@ -1517,6 +1520,138 @@ func testEncodeTimeUnixMicro(t *testing.T) {
 			prev = f
 		}
 	}
+}
+
+func TestEncodeTimeRFC9581Nano(t *testing.T) {
+	testMarshalWithFP(t, testEncodeTimeRFC9581Nano)
+}
+
+func testEncodeTimeRFC9581Nano(t *testing.T) {
+	testCases := []struct {
+		name string
+		tm   time.Time
+		want []byte // CBOR tag 1001 content
+	}{
+		{
+			name: "nanoseconds",
+			tm:   time.Date(2027, 1, 15, 8, 0, 0, 123456789, time.UTC),
+			want: mustHexDecode("a2011a6b49d200281a075bcd15"), // {1: 1800000000, -9: 123456789}
+		},
+		{
+			name: "max nanoseconds",
+			tm:   time.Date(2027, 1, 15, 8, 0, 0, 999999999, time.UTC),
+			want: mustHexDecode("a2011a6b49d200281a3b9ac9ff"), // {1: 1800000000, -9: 999999999}
+		},
+		{
+			name: "whole seconds",
+			tm:   time.Date(2027, 1, 15, 8, 0, 0, 0, time.UTC),
+			want: mustHexDecode("a2011a6b49d2002800"), // {1: 1800000000, -9: 0}
+		},
+		{
+			name: "UTC offset is not encoded",
+			tm:   time.Date(2027, 1, 15, 2, 0, 0, 123456789, time.FixedZone("", -6*60*60)),
+			want: mustHexDecode("a2011a6b49d200281a075bcd15"), // {1: 1800000000, -9: 123456789}
+		},
+		{
+			name: "Unix epoch",
+			tm:   time.Unix(0, 0),
+			want: mustHexDecode("a201002800"), // {1: 0, -9: 0}
+		},
+		{
+			name: "before Unix epoch",
+			tm:   time.Date(1969, 12, 31, 23, 59, 59, 500000000, time.UTC),
+			want: mustHexDecode("a20120281a1dcd6500"), // {1: -1, -9: 500000000}
+		},
+		{
+			name: "1 nanosecond after zero time",
+			tm:   time.Time{}.Add(1),
+			want: mustHexDecode("a2013b0000000e7791f6ff2801"), // {1: -62135596800, -9: 1}
+		},
+		{
+			// TimeRFC3339Nano and TimeRFC3339NanoUTC return error for this year.
+			name: "year 10000",
+			tm:   time.Date(10000, 1, 1, 0, 0, 0, 1, time.UTC),
+			want: mustHexDecode("a2011b0000003afff441802801"), // {1: 253402300800, -9: 1}
+		},
+		{
+			// TimeRFC3339Nano and TimeRFC3339NanoUTC return error for this year.
+			name: "year -1",
+			tm:   time.Date(-1, 12, 31, 23, 59, 59, 999999999, time.UTC),
+			want: mustHexDecode("a2013b0000000e79747c00281a3b9ac9ff"), // {1: -62167219201, -9: 999999999}
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, sortMode := range []SortMode{SortNone, SortLengthFirst, SortBytewiseLexical, SortFastShuffle} {
+				em := mustEncMode(t, EncOptions{Time: TimeRFC9581Nano, Sort: sortMode})
+				b, err := em.Marshal(tc.tm)
+				checkMarshal(t, "em.Marshal", b, err, tc.want)
+
+				em = mustEncMode(t, EncOptions{Time: TimeRFC9581Nano, TimeTag: EncTagRequired, Sort: sortMode})
+				b, err = em.Marshal(tc.tm)
+				checkMarshal(t, "em.Marshal", b, err, append(mustHexDecode("d903e9"), tc.want...))
+
+				var got time.Time
+				err = unmarshal(t, b, &got)
+				checkUnmarshalFunc(t, "Unmarshal", got, err, tc.tm, nonFloatEqual)
+			}
+		})
+	}
+
+	t.Run("monotonic clock reading is not encoded", func(t *testing.T) {
+		em := mustEncMode(t, EncOptions{Time: TimeRFC9581Nano})
+		now := time.Now()
+		want, err := em.Marshal(now.Round(0))
+		checkNoError(t, "em.Marshal", err)
+		b, err := em.Marshal(now)
+		checkMarshal(t, "em.Marshal", b, err, want)
+	})
+
+	t.Run("zero time", func(t *testing.T) {
+		em := mustEncMode(t, EncOptions{Time: TimeRFC9581Nano, TimeTag: EncTagRequired})
+		b, err := em.Marshal(time.Time{})
+		checkMarshal(t, "em.Marshal", b, err, []byte{cborNil})
+	})
+
+	t.Run("struct fields", func(t *testing.T) {
+		type s struct {
+			T time.Time  `cbor:"t"`
+			P *time.Time `cbor:"p"`
+		}
+		tm := time.Unix(1, 2)
+		em := mustEncMode(t, EncOptions{Time: TimeRFC9581Nano, TimeTag: EncTagRequired})
+		b, err := em.Marshal(s{T: tm, P: &tm})
+		checkMarshal(t, "em.Marshal", b, err, mustHexDecode("a26174d903e9a2010128026170d903e9a201012802")) // {"t": 1001({1: 1, -9: 2}), "p": 1001({1: 1, -9: 2})}
+	})
+
+	t.Run("same encoding as registered struct", func(t *testing.T) {
+		// Users can encode extended time without TimeRFC9581Nano by registering a type like this.
+		type extendedTimeStruct struct {
+			Seconds     int64 `cbor:"1,keyasint"`
+			Nanoseconds int32 `cbor:"-9,keyasint"`
+		}
+		tags := NewTagSet()
+		err := tags.Add(TagOptions{EncTag: EncTagRequired, DecTag: DecTagRequired}, reflect.TypeOf(extendedTimeStruct{}), 1001)
+		checkNoError(t, "TagSet.Add", err)
+		structEM, err := EncOptions{}.EncModeWithTags(tags)
+		checkNoError(t, "EncModeWithTags", err)
+		em := mustEncMode(t, EncOptions{Time: TimeRFC9581Nano, TimeTag: EncTagRequired})
+
+		want, err := structEM.Marshal(extendedTimeStruct{Seconds: 1800000000, Nanoseconds: 123456789})
+		checkNoError(t, "em.Marshal", err)
+		b, err := em.Marshal(time.Unix(1800000000, 123456789))
+		checkMarshal(t, "em.Marshal", b, err, want)
+	})
+
+	t.Run("TagsForbidden", func(t *testing.T) {
+		em := mustEncMode(t, EncOptions{Time: TimeRFC9581Nano, TagsMd: TagsForbidden})
+		b, err := em.Marshal(time.Unix(1, 2))
+		checkMarshal(t, "em.Marshal", b, err, mustHexDecode("a201012802")) // {1: 1, -9: 2}
+
+		_, err = EncOptions{Time: TimeRFC9581Nano, TimeTag: EncTagRequired, TagsMd: TagsForbidden}.EncMode()
+		checkError[error](t, "EncMode", err, "")
+	})
 }
 
 func TestEncodeTimeRFC3339Limits(t *testing.T) {

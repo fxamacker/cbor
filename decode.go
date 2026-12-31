@@ -99,7 +99,9 @@ import (
 // string formatted in RFC3339.  To unmarshal a CBOR integer/float into a
 // time.Time value, Unmarshal creates an unix time with integer/float as seconds
 // and fractional seconds since January 1, 1970 UTC. As a special case, Infinite
-// and NaN float values decode to time.Time's zero value.
+// and NaN float values decode to time.Time's zero value.  To unmarshal a CBOR map
+// into a time.Time value, Unmarshal parses the map as extended time specified by
+// RFC 9581.  See DecOptions.TimeTag for details.
 //
 // To unmarshal CBOR null (0xf6) and undefined (0xf7) values into a
 // slice/map/pointer/interface, Unmarshal sets Go value to nil.  Because null is often
@@ -107,7 +109,8 @@ import (
 // into any other Go type has no effect and returns no error.
 //
 // Unmarshal supports CBOR tag 55799 (self-describe CBOR), tag 0 and 1 (time),
-// and tag 2 and 3 (bignum).
+// tag 2 and 3 (bignum), and tag 1001 (extended time) when decoding to time.Time.
+// See DecOptions.ExtendedTimeTagToAny for decoding tag 1001 to an empty interface value.
 //
 // Unmarshal returns ExtraneousDataError error (without decoding into v)
 // if there are any remaining bytes following the first valid CBOR data item.
@@ -556,6 +559,7 @@ func (fnbsm FieldNameByteStringMode) valid() bool {
 
 // UnrecognizedTagToAnyMode specifies how to decode unrecognized CBOR tag into a value of type any.
 // Currently, recognized CBOR tag numbers are 0, 1, 2, 3, or registered by TagSet with DecTag other than DecTagIgnored.
+// CBOR tag number 1001 is also recognized if ExtendedTimeTagToAny is ExtendedTimeTagToTime.
 type UnrecognizedTagToAnyMode int
 
 const (
@@ -576,6 +580,7 @@ func (uttam UnrecognizedTagToAnyMode) valid() bool {
 
 // TimeTagToAnyMode specifies how to decode CBOR tag 0 and 1 into a value of type any.
 // Based on the specified mode, Unmarshal can return a time.Time value or a time string in a specific format.
+// It also applies to CBOR tag 1001 if ExtendedTimeTagToAny is ExtendedTimeTagToTime.
 type TimeTagToAnyMode int
 
 const (
@@ -596,6 +601,28 @@ const (
 
 func (tttam TimeTagToAnyMode) valid() bool {
 	return tttam >= 0 && tttam < maxTimeTagToAnyMode
+}
+
+// ExtendedTimeTagToAnyMode specifies how to decode CBOR tag 1001 (extended time specified by RFC 9581)
+// into a value of type any.
+type ExtendedTimeTagToAnyMode int
+
+const (
+	// ExtendedTimeTagToTag decodes CBOR tag 1001 like tags that aren't built-in
+	// when decoding tag 1001 into a value of type any.  It decodes to the type registered
+	// for tag 1001 by TagSet, or as specified by UnrecognizedTagToAny if there is none.
+	ExtendedTimeTagToTag ExtendedTimeTagToAnyMode = iota
+
+	// ExtendedTimeTagToTime decodes CBOR tag 1001 as time when decoding tag 1001 into
+	// a value of type any.  It decodes to a time.Time value or a time string, as specified
+	// by TimeTagToAny.  It cannot be used with TagSet that has a type registered for tag 1001.
+	ExtendedTimeTagToTime
+
+	maxExtendedTimeTagToAnyMode
+)
+
+func (etttam ExtendedTimeTagToAnyMode) valid() bool {
+	return etttam >= 0 && etttam < maxExtendedTimeTagToAnyMode
 }
 
 // SimpleValueRegistry is a registry of unmarshaling behaviors for each possible CBOR simple value
@@ -780,27 +807,39 @@ type DecOptions struct {
 	DupMapKey DupMapKeyMode
 
 	// TimeTag specifies whether or not untagged data items, or tags other
-	// than tag 0 and tag 1, can be decoded to time.Time. If tag 0 or tag 1
-	// appears in an input, the type of its content is always validated as
-	// specified in RFC 8949. That behavior is not controlled by this
-	// option. The behavior of the supported modes are:
+	// than tag 0, tag 1, and tag 1001, can be decoded to time.Time. If tag 0
+	// or tag 1 appears in an input, the type of its content is always
+	// validated as specified in RFC 8949. That behavior is not controlled by
+	// this option. The behavior of the supported modes are:
 	//
 	//   DecTagIgnored (default): Untagged text strings and text strings
 	//   enclosed in tags other than 0 and 1 are decoded as though enclosed
 	//   in tag 0. Untagged unsigned integers, negative integers, and
 	//   floating-point numbers (or those enclosed in tags other than 0 and
-	//   1) are decoded as though enclosed in tag 1. Decoding a tag other
-	//   than 0 or 1 enclosing simple values null or undefined into a
-	//   time.Time does not modify the destination value.
+	//   1) are decoded as though enclosed in tag 1. Untagged maps are decoded
+	//   as though enclosed in tag 1001. Maps directly enclosed in a tag other
+	//   than 1001 produce an error because they can have another meaning,
+	//   such as duration (tag 1002). Decoding a tag other than 0 or 1
+	//   enclosing simple values null or undefined into a time.Time does not
+	//   modify the destination value.
 	//
 	//   DecTagOptional: Untagged text strings are decoded as though
 	//   enclosed in tag 0. Untagged unsigned integers, negative integers,
 	//   and floating-point numbers are decoded as though enclosed in tag
-	//   1. Tags other than 0 and 1 will produce an error on attempts to
+	//   1. Untagged maps are decoded as though enclosed in tag 1001. Tags
+	//   other than 0, 1, and 1001 will produce an error on attempts to
 	//   decode them into a time.Time.
 	//
-	//   DecTagRequired: Only tags 0 and 1 can be decoded to time.Time. Any
-	//   other input will produce an error.
+	//   DecTagRequired: Only tags 0, 1, and 1001 can be decoded to
+	//   time.Time. Any other input will produce an error.
+	//
+	// Tag 1001 (extended time specified by RFC 9581) is decoded with
+	// 1-nanosecond precision, and finer precision is truncated. The base
+	// time must be an integer or a floating-point number (key 1). TAI
+	// timescale produces an error, and so does critical information other
+	// than UTC timescale. Other elective information is ignored as required
+	// by RFC 9581, such as time zone hint, clock quality, and timescales
+	// that aren't UTC or TAI.
 	TimeTag DecTagMode
 
 	// MaxNestedLevels specifies the max nesting depth allowed for a CBOR data item
@@ -880,11 +919,17 @@ type DecOptions struct {
 
 	// UnrecognizedTagToAny specifies how to decode unrecognized CBOR tag into a value of type any.
 	// Currently, recognized CBOR tag numbers are 0, 1, 2, 3, or registered by TagSet with DecTag other than DecTagIgnored.
+	// CBOR tag number 1001 is also recognized if ExtendedTimeTagToAny is ExtendedTimeTagToTime.
 	UnrecognizedTagToAny UnrecognizedTagToAnyMode
 
 	// TimeTagToAny specifies how to decode CBOR tag 0 and 1 into a value of type any.
 	// Based on the specified mode, Unmarshal can return a time.Time value or a time string in a specific format.
+	// It also applies to CBOR tag 1001 if ExtendedTimeTagToAny is ExtendedTimeTagToTime.
 	TimeTagToAny TimeTagToAnyMode
+
+	// ExtendedTimeTagToAny specifies how to decode CBOR tag 1001 (extended time specified by RFC 9581)
+	// into a value of type any.  It doesn't affect decoding tag 1001 into a time.Time value.
+	ExtendedTimeTagToAny ExtendedTimeTagToAnyMode
 
 	// SimpleValues is an immutable mapping from each CBOR simple value to a corresponding
 	// unmarshal behavior. If nil, the simple values false, true, null, and undefined are mapped
@@ -962,6 +1007,11 @@ func (opts DecOptions) validForTags(tags TagSet) error { //nolint:gocritic // ig
 			}
 		}
 
+	}
+	if opts.ExtendedTimeTagToAny == ExtendedTimeTagToTime {
+		if rt := tags.getDecTypeFromTagNum([]uint64{tagNumExtendedTime}); rt != nil {
+			return fmt.Errorf("cbor: DecMode with ExtendedTimeTagToAny set to ExtendedTimeTagToTime treats tag %d as built-in and conflicts with the provided TagSet's registration of %v", tagNumExtendedTime, rt)
+		}
 	}
 	return nil
 }
@@ -1104,6 +1154,10 @@ func (opts DecOptions) decMode() (*decMode, error) { //nolint:gocritic // ignore
 		return nil, invalidDecOptionError("TimeTagToAny", int(opts.TimeTagToAny))
 	}
 
+	if !opts.ExtendedTimeTagToAny.valid() {
+		return nil, invalidDecOptionError("ExtendedTimeTagToAny", int(opts.ExtendedTimeTagToAny))
+	}
+
 	if !opts.NaN.valid() {
 		return nil, invalidDecOptionError("NaN", int(opts.NaN))
 	}
@@ -1152,6 +1206,7 @@ func (opts DecOptions) decMode() (*decMode, error) { //nolint:gocritic // ignore
 		fieldNameByteString:       opts.FieldNameByteString,
 		unrecognizedTagToAny:      opts.UnrecognizedTagToAny,
 		timeTagToAny:              opts.TimeTagToAny,
+		extendedTimeTagToAny:      opts.ExtendedTimeTagToAny,
 		simpleValues:              simpleValues,
 		nan:                       opts.NaN,
 		inf:                       opts.Inf,
@@ -1291,6 +1346,7 @@ type decMode struct {
 	fieldNameByteString       FieldNameByteStringMode
 	unrecognizedTagToAny      UnrecognizedTagToAnyMode
 	timeTagToAny              TimeTagToAnyMode
+	extendedTimeTagToAny      ExtendedTimeTagToAnyMode
 	simpleValues              *SimpleValueRegistry
 	nan                       NaNMode
 	inf                       InfMode
@@ -1341,6 +1397,7 @@ func (dm *decMode) DecOptions() DecOptions {
 		FieldNameByteString:       dm.fieldNameByteString,
 		UnrecognizedTagToAny:      dm.unrecognizedTagToAny,
 		TimeTagToAny:              dm.timeTagToAny,
+		ExtendedTimeTagToAny:      dm.extendedTimeTagToAny,
 		SimpleValues:              simpleValues,
 		NaN:                       dm.nan,
 		Inf:                       dm.inf,
@@ -1776,12 +1833,15 @@ func (d *decoder) parseToTime(v *time.Time) error {
 		return nil
 	}
 
+	// Innermost tag number.  Untagged map is decoded as though enclosed in tag 1001.
+	tagNum := uint64(tagNumExtendedTime)
+
 	// Verify that tag number or absence of tag number is acceptable to specified timeTag.
 	if t := d.nextCBORType(); t == cborTypeTag {
 		if d.dm.timeTag == DecTagIgnored {
 			// Skip all enclosing tags
 			for t == cborTypeTag {
-				d.readHead()
+				_, _, tagNum = d.readHead()
 				t = d.nextCBORType()
 			}
 			if d.nextCBORNil() {
@@ -1790,10 +1850,16 @@ func (d *decoder) parseToTime(v *time.Time) error {
 			}
 		} else {
 			// Read tag number
-			_, _, tagNum := d.readHead()
-			if tagNum != 0 && tagNum != 1 {
-				d.skip()                                                                                                        // skip tag content
-				return errors.New("cbor: wrong tag number for time.Time, got " + strconv.Itoa(int(tagNum)) + ", expect 0 or 1") //nolint:gosec
+			_, _, tagNum = d.readHead()
+			if tagNum != tagNumRFC3339Time && tagNum != tagNumEpochTime && tagNum != tagNumExtendedTime {
+				d.skip()                                                                                                              // skip tag content
+				return errors.New("cbor: wrong tag number for time.Time, got " + strconv.Itoa(int(tagNum)) + ", expect 0, 1 or 1001") //nolint:gosec
+			}
+			// Content types of tag 0 and 1 are already validated by validBuiltinTag.
+			if tagNum == tagNumExtendedTime {
+				if err := d.checkExtendedTimeTagContent(); err != nil {
+					return err
+				}
 			}
 		}
 	} else {
@@ -1833,76 +1899,150 @@ func (d *decoder) parseToTime(v *time.Time) error {
 		*v = tm
 		return nil
 
-	case cborTypePositiveInt:
+	case cborTypePositiveInt, cborTypeNegativeInt:
 		_, _, val := d.readHead()
-		if val > math.MaxInt64 {
-			return &UnmarshalTypeError{
-				CBORType: t.String(),
-				GoType:   typeTime.String(),
-				errorMsg: fmt.Sprintf("%d overflows Go's int64", val),
-			}
+		secs, ok := toEpochSeconds(t, val)
+		if !ok {
+			return newEpochSecondsOverflowError(t, val)
 		}
-		*v = time.Unix(int64(val), 0)
-		return nil
-
-	case cborTypeNegativeInt:
-		_, _, val := d.readHead()
-		if val > math.MaxInt64 {
-			if val == math.MaxUint64 {
-				// Maximum absolute value representable by negative integer is 2^64,
-				// not 2^64-1, so it overflows uint64.
-				return &UnmarshalTypeError{
-					CBORType: t.String(),
-					GoType:   typeTime.String(),
-					errorMsg: "-18446744073709551616 overflows Go's int64",
-				}
-			}
-			return &UnmarshalTypeError{
-				CBORType: t.String(),
-				GoType:   typeTime.String(),
-				errorMsg: fmt.Sprintf("-%d overflows Go's int64", val+1),
-			}
-		}
-		*v = time.Unix(int64(-1)^int64(val), 0)
+		*v = time.Unix(secs, 0)
 		return nil
 
 	case cborTypePrimitives:
-		_, ai, val := d.readHead()
-		var f float64
-		switch ai {
-		case additionalInformationAsFloat16:
-			f = float64(float16.Frombits(uint16(val)).Float32()) //nolint:gosec
+		return d.parseEpochFloat(v)
 
-		case additionalInformationAsFloat32:
-			f = float64(math.Float32frombits(uint32(val))) //nolint:gosec
-
-		case additionalInformationAsFloat64:
-			f = math.Float64frombits(val)
-
-		default:
-			return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
-		}
-
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			// https://www.rfc-editor.org/rfc/rfc8949.html#section-3.4.2-6
-			*v = time.Time{}
-			return nil
-		}
-		seconds, fractional := math.Modf(f)
-		if seconds >= math.MaxInt64 || seconds < math.MinInt64 {
-			return &UnmarshalTypeError{
-				CBORType: t.String(),
-				GoType:   typeTime.String(),
-				errorMsg: fmt.Sprintf("%v overflows Go's int64", f),
-			}
-		}
-		*v = time.Unix(int64(seconds), int64(fractional*1e9))
-		return nil
+	case cborTypeMap:
+		return d.parseMapToTime(v, tagNum)
 
 	default:
 		d.skip()
 		return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
 	}
+}
+
+// parseMapToTime parses a CBOR map directly enclosed in the tag tagNum to v as extended
+// time.  It assumes the next data item is a CBOR map.  It's separate from parseToTime
+// because handling maps there makes decoding other CBOR types to time.Time slower.
+func (d *decoder) parseMapToTime(v *time.Time, tagNum uint64) error {
+	// The same map can have a different meaning in another tag.  For example,
+	// tag 1002 (duration) content has the same format as tag 1001 content.
+	if tagNum != tagNumExtendedTime {
+		d.skip()
+		return &UnmarshalTypeError{
+			CBORType: cborTypeMap.String(),
+			GoType:   typeTime.String(),
+			errorMsg: "expect map in CBOR tag 1001, got tag " + strconv.FormatUint(tagNum, 10),
+		}
+	}
+	tm, err := d.parseExtendedTime()
+	if err != nil {
+		return err
+	}
+	*v = tm
+	return nil
+}
+
+// toEpochSeconds returns seconds since the Unix epoch from the type and argument of a CBOR
+// integer, as specified for CBOR tag 1 content.  It returns false if the integer overflows
+// int64.  It's separate from newEpochSecondsOverflowError so that it can be inlined.
+func toEpochSeconds(t cborType, val uint64) (int64, bool) {
+	if val > math.MaxInt64 {
+		return 0, false
+	}
+	if t == cborTypeNegativeInt {
+		return int64(-1) ^ int64(val), true
+	}
+	return int64(val), true
+}
+
+// newEpochSecondsOverflowError returns an error for the CBOR integer that toEpochSeconds
+// returned false for.
+func newEpochSecondsOverflowError(t cborType, val uint64) *UnmarshalTypeError {
+	var number string
+	switch {
+	case t == cborTypePositiveInt:
+		number = strconv.FormatUint(val, 10)
+	case val == math.MaxUint64:
+		// Maximum absolute value representable by negative integer is 2^64,
+		// not 2^64-1, so it overflows uint64.
+		number = "-18446744073709551616"
+	default:
+		number = "-" + strconv.FormatUint(val+1, 10)
+	}
+	return &UnmarshalTypeError{
+		CBORType: t.String(),
+		GoType:   typeTime.String(),
+		errorMsg: number + " overflows Go's int64",
+	}
+}
+
+// parseEpochFloat parses a CBOR floating-point number to v as seconds since the Unix epoch,
+// as specified for CBOR tag 1 content.  NaN and infinity are parsed as time.Time's zero
+// value.  It assumes the next data item is of CBOR primitives type.  If it isn't a
+// floating-point number, or if it overflows, it returns an error without modifying v.
+func (d *decoder) parseEpochFloat(v *time.Time) error {
+	t, ai, val := d.readHead()
+
+	var f float64
+	switch ai {
+	case additionalInformationAsFloat16:
+		f = float64(float16.Frombits(uint16(val)).Float32()) //nolint:gosec
+
+	case additionalInformationAsFloat32:
+		f = float64(math.Float32frombits(uint32(val))) //nolint:gosec
+
+	case additionalInformationAsFloat64:
+		f = math.Float64frombits(val)
+
+	default:
+		return &UnmarshalTypeError{CBORType: t.String(), GoType: typeTime.String()}
+	}
+
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		// https://www.rfc-editor.org/rfc/rfc8949.html#section-3.4.2-6
+		*v = time.Time{}
+		return nil
+	}
+	seconds, fractional := math.Modf(f)
+	if seconds >= math.MaxInt64 || seconds < math.MinInt64 {
+		return &UnmarshalTypeError{
+			CBORType: t.String(),
+			GoType:   typeTime.String(),
+			errorMsg: fmt.Sprintf("%v overflows Go's int64", f),
+		}
+	}
+	*v = time.Unix(int64(seconds), int64(fractional*1e9))
+	return nil
+}
+
+// timeToText returns tm, decoded from the time tag tagNum, as a string in the format
+// specified by DecOptions.TimeTagToAny, which must not be TimeTagToTime.  Only tag 0
+// carries a UTC offset, so times decoded from other tags are formatted in UTC.
+func (d *decoder) timeToText(tm time.Time, tagNum uint64) (any, error) {
+	if tagNum != tagNumRFC3339Time {
+		tm = tm.UTC()
+	}
+
+	if d.dm.timeTagToAny == TimeTagToRFC3339 {
+		// Call time.MarshalText() to format decoded time to RFC3339 format,
+		// and return error on time value that cannot be represented in
+		// RFC3339 format. E.g. year cannot exceed 9999, etc.
+		text, err := tm.Truncate(time.Second).MarshalText()
+		if err != nil {
+			return nil, fmt.Errorf("cbor: decoded time cannot be represented in RFC3339 format: %v", err)
+		}
+		return string(text), nil
+	}
+
+	// TimeTagToRFC3339Nano
+	// Call time.MarshalText() to format decoded time to RFC3339 format,
+	// and return error on time value that cannot be represented in
+	// RFC3339 format with sub-second precision.
+	text, err := tm.MarshalText()
+	if err != nil {
+		return nil, fmt.Errorf("cbor: decoded time cannot be represented in RFC3339 format with sub-second precision: %v", err)
+	}
+	return string(text), nil
 }
 
 // parseBignumToValue decodes bignum (tag 2 and 3 content) to v.
@@ -2243,38 +2383,26 @@ func (d *decoder) parse(skipSelfDescribedTag bool) (any, error) { //nolint:gocyc
 				return nil, err
 			}
 
-			switch d.dm.timeTagToAny {
-			case TimeTagToTime:
+			if d.dm.timeTagToAny == TimeTagToTime {
 				return tm, nil
+			}
+			return d.timeToText(tm, tagNum)
 
-			case TimeTagToRFC3339:
-				if tagNum == 1 {
-					tm = tm.UTC()
+		case tagNumExtendedTime:
+			// If decoding extended time to time is not configured, treat tag 1001 as
+			// an unregistered tag.
+			if d.dm.extendedTimeTagToAny == ExtendedTimeTagToTime {
+				if err := d.checkExtendedTimeTagContent(); err != nil {
+					return nil, err
 				}
-				// Call time.MarshalText() to format decoded time to RFC3339 format,
-				// and return error on time value that cannot be represented in
-				// RFC3339 format. E.g. year cannot exceed 9999, etc.
-				text, err := tm.Truncate(time.Second).MarshalText()
+				tm, err := d.parseExtendedTime()
 				if err != nil {
-					return nil, fmt.Errorf("cbor: decoded time cannot be represented in RFC3339 format: %v", err)
+					return nil, err
 				}
-				return string(text), nil
-
-			case TimeTagToRFC3339Nano:
-				if tagNum == 1 {
-					tm = tm.UTC()
+				if d.dm.timeTagToAny == TimeTagToTime {
+					return tm, nil
 				}
-				// Call time.MarshalText() to format decoded time to RFC3339 format,
-				// and return error on time value that cannot be represented in
-				// RFC3339 format with sub-second precision.
-				text, err := tm.MarshalText()
-				if err != nil {
-					return nil, fmt.Errorf("cbor: decoded time cannot be represented in RFC3339 format with sub-second precision: %v", err)
-				}
-				return string(text), nil
-
-			default:
-				// not reachable
+				return d.timeToText(tm, tagNum)
 			}
 
 		case tagNumUnsignedBignum:

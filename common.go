@@ -114,6 +114,7 @@ const (
 	tagNumExpectedLaterEncodingBase64URL = 21
 	tagNumExpectedLaterEncodingBase64    = 22
 	tagNumExpectedLaterEncodingBase16    = 23
+	tagNumExtendedTime                   = 1001
 	tagNumSelfDescribedCBOR              = 55799
 )
 

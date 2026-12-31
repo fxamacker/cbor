@@ -379,6 +379,17 @@ func BenchmarkUnmarshal(b *testing.B) {
 			data:         mustHexDecode("c11a514b67b0"),
 			decodeToType: typeAny,
 		},
+		// Unmarshal CBOR extended time (tag 1001) to time.Time and any.
+		{
+			name:         "extended time/time.Time",
+			data:         mustHexDecode("d903e9a2011a6b49d200281a075bcd15"),
+			decodeToType: typeTime,
+		},
+		{
+			name:         "extended time/any",
+			data:         mustHexDecode("d903e9a2011a6b49d200281a075bcd15"),
+			decodeToType: typeAny,
+		},
 		// Unmarshal CBOR bignum (tag 2) to big.Int and any.
 		{
 			name:         "bignum/big.Int",
@@ -926,6 +937,14 @@ func BenchmarkMarshal(b *testing.B) {
 	if err != nil {
 		b.Fatal("EncMode:", err)
 	}
+	timeRFC3339NanoUTCEM, err := EncOptions{Time: TimeRFC3339NanoUTC}.EncMode()
+	if err != nil {
+		b.Fatal("EncMode:", err)
+	}
+	timeRFC9581NanoEM, err := EncOptions{Time: TimeRFC9581Nano}.EncMode()
+	if err != nil {
+		b.Fatal("EncMode:", err)
+	}
 	for _, bm := range []struct {
 		name  string
 		em    EncMode
@@ -945,6 +964,16 @@ func BenchmarkMarshal(b *testing.B) {
 			name:  "time.Time/float/unix micro",
 			em:    timeUnixMicroEM,
 			value: t1,
+		},
+		{
+			name:  "time.Time/text/rfc3339 nano utc",
+			em:    timeRFC3339NanoUTCEM,
+			value: t1.Add(123456789 * time.Nanosecond),
+		},
+		{
+			name:  "time.Time/map/rfc9581 nano",
+			em:    timeRFC9581NanoEM,
+			value: t1.Add(123456789 * time.Nanosecond),
 		},
 	} {
 		b.Run(bm.name, func(b *testing.B) {

@@ -233,6 +233,16 @@ func TestDecModeInvalidOptions(t *testing.T) {
 			wantErrorMsg: "cbor: invalid TimeTagToAny 4",
 		},
 		{
+			name:         "ExtendedTimeTagToAny below range of valid modes",
+			opts:         DecOptions{ExtendedTimeTagToAny: -1},
+			wantErrorMsg: "cbor: invalid ExtendedTimeTagToAny -1",
+		},
+		{
+			name:         "ExtendedTimeTagToAny above range of valid modes",
+			opts:         DecOptions{ExtendedTimeTagToAny: 2},
+			wantErrorMsg: "cbor: invalid ExtendedTimeTagToAny 2",
+		},
+		{
 			name:         "NaN below range of valid modes",
 			opts:         DecOptions{NaN: -1},
 			wantErrorMsg: "cbor: invalid NaN -1",
@@ -428,6 +438,34 @@ func TestDecOptionsConflictWithRegisteredTags(t *testing.T) {
 			tagNum:       23,
 			wantErrorMsg: "cbor: DecMode with ByteStringToString set to ByteStringToStringAllowedWithExpectedLaterEncoding or non-default ByteStringExpectedFormat treats tag 23 as built-in and conflicts with the provided TagSet's registration of cbor.empty",
 		},
+		{
+			name:         "extended time tag doesn't conflict by default",
+			opts:         DecOptions{},
+			tagOpts:      TagOptions{DecTag: DecTagOptional},
+			tagNum:       1001,
+			wantErrorMsg: "",
+		},
+		{
+			name:         "extended time tag conflicts in ExtendedTimeTagToTime mode",
+			opts:         DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime},
+			tagOpts:      TagOptions{DecTag: DecTagOptional},
+			tagNum:       1001,
+			wantErrorMsg: "cbor: DecMode with ExtendedTimeTagToAny set to ExtendedTimeTagToTime treats tag 1001 as built-in and conflicts with the provided TagSet's registration of cbor.empty",
+		},
+		{
+			name:         "extended time tag registered with DecTagIgnored doesn't conflict",
+			opts:         DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime},
+			tagOpts:      TagOptions{DecTag: DecTagIgnored, EncTag: EncTagRequired},
+			tagNum:       1001,
+			wantErrorMsg: "",
+		},
+		{
+			name:         "other tag doesn't conflict in ExtendedTimeTagToTime mode",
+			opts:         DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime},
+			tagOpts:      TagOptions{DecTag: DecTagOptional},
+			tagNum:       1002,
+			wantErrorMsg: "",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tags := NewTagSet()
@@ -466,6 +504,7 @@ func TestDecOptions(t *testing.T) {
 		FieldNameByteString:       FieldNameByteStringAllowed,
 		UnrecognizedTagToAny:      UnrecognizedTagContentToAny,
 		TimeTagToAny:              TimeTagToRFC3339,
+		ExtendedTimeTagToAny:      ExtendedTimeTagToTime,
 		SimpleValues:              simpleValues,
 		NaN:                       NaNDecodeForbidden,
 		Inf:                       InfDecodeForbidden,
