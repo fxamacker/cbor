@@ -580,6 +580,7 @@ func (uttam UnrecognizedTagToAnyMode) valid() bool {
 
 // TimeTagToAnyMode specifies how to decode CBOR tag 0 and 1 into a value of type any.
 // Based on the specified mode, Unmarshal can return a time.Time value or a time string in a specific format.
+// It also applies to CBOR tag 1001 if ExtendedTimeTagToAny is ExtendedTimeTagToTime.
 type TimeTagToAnyMode int
 
 const (
@@ -921,6 +922,7 @@ type DecOptions struct {
 
 	// TimeTagToAny specifies how to decode CBOR tag 0 and 1 into a value of type any.
 	// Based on the specified mode, Unmarshal can return a time.Time value or a time string in a specific format.
+	// It also applies to CBOR tag 1001 if ExtendedTimeTagToAny is ExtendedTimeTagToTime.
 	TimeTagToAny TimeTagToAnyMode
 
 	// ExtendedTimeTagToAny specifies how to decode CBOR tag 1001 (extended time specified by RFC 9581)

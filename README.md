@@ -356,6 +356,24 @@ err = encoder.Encode(v)            // encode v to io.Writer w
 
 Default mode and custom modes automatically apply struct tags.
 
+### Encoding Time
+
+`EncOptions.Time` specifies how to encode `time.Time`. The default is `TimeUnix`, which doesn't encode fractional seconds.
+
+| `EncOptions.Time` | CBOR tag | Precision | Size with tag |
+| :--- | :--- | :--- | ---: |
+| `TimeUnix` (default) | 1 | 1 second | 6 bytes |
+| `TimeUnixMicro` | 1 | up to 1 microsecond (floating-point) | 10 bytes |
+| `TimeUnixDynamic` | 1 | up to 1 microsecond (floating-point) | 6 or 10 bytes |
+| `TimeRFC3339` | 0 | 1 second | 22 to 28 bytes |
+| `TimeRFC3339Nano` | 0 | 1 nanosecond | 22 to 38 bytes |
+| `TimeRFC3339NanoUTC` | 0 | 1 nanosecond | 22 to 33 bytes |
+| `TimeRFC9581Nano` | 1001 | 1 nanosecond | 12 to 16 bytes |
+
+Sizes are for current time. Tag numbers are only encoded with `EncOptions{TimeTag: EncTagRequired}`.
+
+`TimeRFC9581Nano` encodes to extended time specified by [RFC 9581](https://www.rfc-editor.org/rfc/rfc9581.html), which stores seconds and nanoseconds as integers. Decoding extended time to `time.Time` doesn't require any options. To decode it to `time.Time` when the destination is an empty interface, use `DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime}`.
+
 ### User Specified Buffer for Encoding (v2.7.0)
 
 `UserBufferEncMode` interface extends `EncMode` interface to add `MarshalToBuffer()`. It accepts a user-specified buffer instead of using built-in buffer pool.
@@ -810,6 +828,8 @@ This library checks tag validity for built-in tags (currently tag numbers 0, 1, 
 
 * Inadmissible type for tag content
 * Inadmissible value for tag content
+
+Tag number 1001 (extended time) is only treated as a built-in tag when decoding to `time.Time`, or to a value of type any with `DecOptions{ExtendedTimeTagToAny: ExtendedTimeTagToTime}`.
 
 Unknown tag data items (not tag number 0, 1, 2, 3, or 55799) are handled in two ways:
 
